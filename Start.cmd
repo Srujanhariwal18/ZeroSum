@@ -1,13 +1,25 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-if not exist .venv\Scripts\python.exe py -3 -m venv .venv
+if not defined ZEROSUM_HOME set "ZEROSUM_HOME=%LOCALAPPDATA%\ZeroSum"
+set "VENV_PATH=%ZEROSUM_HOME%\venv"
+set "PYTHON=%VENV_PATH%\Scripts\python.exe"
+if exist "%PYTHON%" goto install
+py -3 -m venv "%VENV_PATH%"
 if errorlevel 1 goto problem
-.venv\Scripts\python.exe -m pip install --disable-pip-version-check -r backend\requirements.txt
+:install
+"%PYTHON%" -c "import sys; sys.exit(sys.version_info < (3, 12))"
 if errorlevel 1 goto problem
-.venv\Scripts\python.exe backend\local.py
+setlocal
+set "GOOGLE_SERVICE_ACCOUNT_JSON="
+set "APP_SECRET="
+set "SETUP_KEY="
+"%PYTHON%" -m pip install --disable-pip-version-check -r backend\requirements.txt
 if errorlevel 1 goto problem
+endlocal
+"%PYTHON%" -B backend\local.py %*
+if errorlevel 1 exit /b 1
 exit /b 0
 :problem
-echo Check Python 3.12 or newer, the network connection and port 8000.
-pause
+echo Check Python 3.12 or newer and your network connection.
 exit /b 1

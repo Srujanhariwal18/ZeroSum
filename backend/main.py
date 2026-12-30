@@ -17,7 +17,17 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from finance import history, ledger, overview, revision, split, suggestions
-from identity import auth, check, digest, find, public, secret, session, setting
+from identity import (
+    auth,
+    check,
+    digest,
+    find,
+    public,
+    secret,
+    session,
+    setting,
+    verify_device,
+)
 from integrity import audit_change, validate
 from storage import Local, Sheets
 
@@ -166,9 +176,11 @@ class Register(Name, Pin):
     code: str = Field(min_length=8, max_length=200)
 
 
+def norm(s):
+    return " ".join(unicodedata.normalize("NFKC", s).casefold().split())
+
+
 def unique(d, name, skip=None):
-    def norm(s):
-        return " ".join(unicodedata.normalize("NFKC", s).casefold().split())
 
     check(
         all(
@@ -200,13 +212,20 @@ def admin(m):
     check(m["role"] == "admin")
 
 
+def group_code(seed):
+    raw = digest("group-code:" + seed)[:10].upper()
+    return "ZS-" + raw[:5] + "-" + raw[5:]
+
+
 def invite(d):
-    code = secrets.token_urlsafe(16)
+    seed = uid()
+    setting(d, "invite-seed", seed)
+    code = group_code(seed)
     setting(d, "invite", digest(code))
     return code
 
 
-def register(r, b, first, recovery_only=False):
+def register(r, b, first):
     def action(d, m, t):
         public(b.key)
         check(
@@ -220,17 +239,11 @@ def register(r, b, first, recovery_only=False):
                 "Invalid setup key or already configured",
             )
             id = add(d, b.name, t, True)
-        elif not recovery_only and hmac.compare_digest(
-            setting(d, "invite") or "", digest(b.code)
-        ):
-            id = add(d, b.name, t)
         else:
             id = setting(d, "claim:" + digest(b.code))
-            check(
-                id, "Invalid recovery code" if recovery_only else "Invalid invitation"
-            )
+            check(id, "Invalid recovery code")
             expiry = setting(d, "expiry:" + digest(b.code))
-            check(not recovery_only or expiry, "Use a device reset code")
+            check(expiry, "Use a device reset code")
             check(not expiry or int(expiry) > time.time(), "Activation code expired")
             person = find(d, "MEMBERS", id)
             check(
@@ -254,14 +267,147 @@ def create(r: Request, b: Register):
     return register(r, b, True)
 
 
-@app.post("/api/group/join", status_code=201)
-def join(r: Request, b: Register):
-    return register(r, b, False)
+class JoinRequest(Name):
+    key: str = Field(max_length=100)
+    code: str = Field(min_length=8, max_length=200)
+
+
+def requests_for(d):
+    for row in d["SETTINGS"]:
+        if row["setting_key"].startswith("join:"):
+            request = json.loads(row["setting_value"])
+            if request["status"] == "pending":
+                yield request
+
+
+def request_for(d, id):
+    raw = setting(d, "join:" + id)
+    check(raw, "Request not found", 404)
+    return json.loads(raw)
+
+
+def available(d, key):
+    check(
+        all(
+            x["setting_value"] != key
+            for x in d["SETTINGS"]
+            if x["setting_key"].startswith("device:")
+        ),
+        "Device already registered",
+        409,
+    )
+
+
+@app.post("/api/group/join", status_code=202)
+def join(r: Request, b: JoinRequest):
+    def action(d, m, t):
+        public(b.key)
+        code = b.code.upper() if setting(d, "invite-seed") else b.code
+        check(
+            hmac.compare_digest(setting(d, "invite") or "", digest(code)),
+            "Invalid group code",
+        )
+        available(d, b.key)
+        for item in requests_for(d):
+            if item["key"] == b.key and norm(item["name"]) == norm(b.name):
+                return dict(id=item["id"], status="pending")
+            check(
+                norm(item["name"]) != norm(b.name) and item["key"] != b.key,
+                "A request already exists for this name or device",
+                409,
+            )
+        match = next(
+            (x for x in d["MEMBERS"] if norm(x["member_name"]) == norm(b.name)), None
+        )
+        if match:
+            check(
+                match["status"] == "active"
+                and match["role"] == "member"
+                and setting(d, "device:" + match["member_id"]) is None,
+                "Name already registered. Use Recover access if this is your account.",
+                409,
+            )
+        id = uid()
+        entry = dict(
+            id=id,
+            name=b.name,
+            key=b.key,
+            status="pending",
+            created_at=t,
+            link=match["member_id"] if match else None,
+        )
+        setting(d, "join:" + id, json.dumps(entry))
+        return dict(id=id, status="pending")
+
+    return run(r, action, "SETTINGS", True)
+
+
+@app.get("/api/group/join/status")
+def join_status(r: Request):
+    def action(d, m):
+        id = r.headers.get("x-member", "")
+        item = request_for(d, id)
+        verify_device(r, id, item["key"], r.headers.get("idempotency-key", ""))
+        if item["status"] == "approved":
+            member = item["member_id"]
+            check(
+                setting(d, "device:" + member) == item["key"]
+                and setting(d, "pin:" + member) == digest(member)
+                and find(d, "MEMBERS", member)["status"] == "active",
+                "This device is no longer approved",
+                401,
+            )
+            return dict(status="approved", **session(member, item["key"]))
+        return dict(status=item["status"])
+
+    return run(r, action, guest=True)
+
+
+@app.patch("/api/group/requests/{request_id}/{decision}")
+def decide(r: Request, request_id: str, decision: Literal["approve", "reject"]):
+    def action(d, m, t):
+        admin(m)
+        item = request_for(d, request_id)
+        check(item["status"] == "pending", "Request already handled", 409)
+        if decision == "approve":
+            available(d, item["key"])
+            id = item["link"]
+            if id:
+                person = find(d, "MEMBERS", id)
+                check(
+                    person["status"] == "active"
+                    and person["role"] == "member"
+                    and norm(person["member_name"]) == norm(item["name"])
+                    and setting(d, "device:" + id) is None,
+                    "Profile changed. Reject the request and verify the friend again.",
+                    409,
+                )
+            else:
+                id = add(d, item["name"], t)
+            setting(d, "device:" + id, item["key"])
+            setting(d, "pin:" + id, digest(id))
+            item.update(status="approved", member_id=id)
+        else:
+            item["status"] = "rejected"
+        setting(d, "join:" + request_id, json.dumps(item))
+        return dict(id=request_id, status=item["status"], reason=item["name"])
+
+    return run(r, action, "SETTINGS")
+
+
+@app.get("/api/group/invite")
+def show_code(r: Request):
+    def action(d, m):
+        admin(m)
+        seed = setting(d, "invite-seed")
+        return dict(invite=group_code(seed) if seed else None)
+
+    return run(r, action)
 
 
 @app.post("/api/device/recover", status_code=201)
 def restore_device(r: Request, b: Register):
-    return register(r, b, False, True)
+    return register(r, b, False)
 
 
 @app.post("/api/unlock")
@@ -281,6 +427,9 @@ def unlock(r: Request, b: Pin):
 def rotate(r: Request):
     def action(d, m, t):
         admin(m)
+        for item in requests_for(d):
+            item["status"] = "rejected"
+            setting(d, "join:" + item["id"], json.dumps(item))
         return dict(id=m["member_id"], invite=invite(d))
 
     return run(r, action, "SETTINGS")
@@ -302,9 +451,7 @@ def member(r: Request, b: Name):
     def action(d, m, t):
         admin(m)
         id = add(d, b.name, t)
-        code = secrets.token_urlsafe(20)
-        setting(d, "claim:" + digest(code), id)
-        return dict(id=id, activation=code)
+        return dict(id=id)
 
     return run(r, action, "MEMBERS")
 
@@ -596,7 +743,12 @@ def dashboard(r: Request):
         if key not in reports:
             reports.clear()
             reports[key] = overview(d, m)
-        return dict(reports[key], me=m["member_id"])
+        pending = (
+            [{k: v for k, v in item.items() if k != "key"} for item in requests_for(d)]
+            if m["role"] == "admin"
+            else []
+        )
+        return dict(reports[key], me=m["member_id"], requests=pending)
 
     return run(r, get)
 

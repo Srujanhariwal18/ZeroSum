@@ -56,22 +56,7 @@ def auth(r, d, op):
     check(device, "Activate this device first", 401)
     m = find(d, "MEMBERS", id)
     check(m["status"] == "active", "Member inactive", 401)
-    ts = h.get("x-time", "")
-    try:
-        assert_time = abs(time.time() - int(ts)) < 300
-        sig = base64.b64decode(h.get("x-signature", ""), validate=True)
-        if not assert_time or len(sig) != 64:
-            raise ValueError()
-        msg = "\n".join([id, ts, op, r.method, r.url.path, r.state.body])
-        public(device).verify(
-            utils.encode_dss_signature(
-                int.from_bytes(sig[:32]), int.from_bytes(sig[32:])
-            ),
-            msg.encode(),
-            ec.ECDSA(SHA256()),
-        )
-    except (ValueError, InvalidSignature):
-        raise HTTPException(401, "Device signature invalid or expired")
+    verify_device(r, id, device, op)
     if r.url.path != "/api/unlock":
         token = h.get("x-session", "")
         expiry, _, mac = token.partition(".")
@@ -89,5 +74,25 @@ def auth(r, d, op):
 
 
 def session(id, key):
-    exp = str(int(time.time()) + 43200)
+    exp = str(int(time.time()) + 30 * 86400)
     return dict(member_id=id, session=exp + "." + digest(id + key + exp))
+
+
+def verify_device(r, id, device, op):
+    h = r.headers
+    ts = h.get("x-time", "")
+    try:
+        assert_time = abs(time.time() - int(ts)) < 300
+        sig = base64.b64decode(h.get("x-signature", ""), validate=True)
+        if not assert_time or len(sig) != 64:
+            raise ValueError()
+        msg = "\n".join([id, ts, op, r.method, r.url.path, r.state.body])
+        public(device).verify(
+            utils.encode_dss_signature(
+                int.from_bytes(sig[:32]), int.from_bytes(sig[32:])
+            ),
+            msg.encode(),
+            ec.ECDSA(SHA256()),
+        )
+    except (ValueError, InvalidSignature):
+        raise HTTPException(401, "Device signature invalid or expired")

@@ -41,6 +41,7 @@ function Brand() {
   );
 }
 function App() {
+  const [pending, setPending] = useState(!!localStorage.requestId);
   const [d, set] = useState<Summary>(),
     [page, P] = useState("Home"),
     [bill, B] = useState<Bill>(),
@@ -60,7 +61,7 @@ function App() {
   }
   function lock() {
     seq.current++;
-    sessionStorage.removeItem("token");
+    localStorage.removeItem("token");
     set(undefined);
     C("");
     M("");
@@ -85,7 +86,7 @@ function App() {
       }
     } catch (e) {
       if (task !== seq.current) return;
-      if (!sessionStorage.token) lock();
+      if (!localStorage.token) lock();
       E((quiet ? "Sync paused. " : "") + (e as Error).message);
     }
   }
@@ -104,7 +105,15 @@ function App() {
     try {
       const result = await api(path, method, data);
       C("");
-      if (result.activation && path.endsWith("recover")) {
+      if (path === "group/join") {
+        setPending(true);
+        return;
+      }
+      if (result.invite) {
+        K(false);
+        C(result.invite);
+        M("Group code · Share with your friends");
+      } else if (result.activation && path.endsWith("recover")) {
         K(false);
         C(result.activation);
         M("Private recovery code · 15 minutes");
@@ -118,17 +127,20 @@ function App() {
                 ? "Welcome to ZeroSum"
                 : "Changes saved",
         );
-      const target = path.startsWith("members")
-        ? "Friends"
-        : path.startsWith("settlements")
-          ? "Settle"
-          : page === "History"
-            ? "History"
-            : "Home";
+      const target =
+        path.startsWith("members") ||
+        path.startsWith("group/requests") ||
+        path === "group/invite"
+          ? "Friends"
+          : path.startsWith("settlements")
+            ? "Settle"
+            : page === "History"
+              ? "History"
+              : "Home";
       go(target);
       await refresh(target);
     } catch (e) {
-      if (!sessionStorage.token && d) lock();
+      if (!localStorage.token && d) lock();
       E((e as Error).message);
       window.scrollTo(0, 0);
     } finally {
@@ -136,8 +148,44 @@ function App() {
       wait(false);
     }
   }
+  const polling = useRef(false);
+  async function status() {
+    if (!localStorage.requestId || polling.current) return;
+    polling.current = true;
+    try {
+      const result = await api("group/join/status");
+      E("");
+      if (result.status === "approved") {
+        setPending(false);
+        await refresh("Home");
+      } else if (result.status === "rejected") {
+        localStorage.removeItem("requestId");
+        setPending(false);
+        E("Request declined. Contact your admin before trying again.");
+      }
+    } catch (e) {
+      if (!localStorage.requestId) setPending(false);
+      E((e as Error).message);
+    } finally {
+      polling.current = false;
+    }
+  }
   useEffect(() => {
-    if (sessionStorage.token) void refresh();
+    if (!pending) return;
+    void status();
+    const t = setInterval(() => {
+      if (!document.hidden) void status();
+    }, 5000);
+    return () => clearInterval(t);
+  }, [pending]);
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (["token", "member", "requestId"].includes(event.key || ""))
+        location.reload();
+    };
+    window.addEventListener("storage", changed);
+    if (localStorage.token) void refresh();
+    return () => window.removeEventListener("storage", changed);
   }, []);
   useEffect(() => {
     if (!d) return;
@@ -191,10 +239,10 @@ function App() {
           <Brand />
           <fieldset className="content" disabled={busy}>
             {alert}
-            {sessionStorage.token ? (
+            {localStorage.token ? (
               <button onClick={() => refresh()}>Load group</button>
             ) : (
-              <Login save={save} />
+              <Login save={save} pending={pending} retry={status} />
             )}
           </fieldset>
           <small>
@@ -238,6 +286,15 @@ function App() {
       </header>
       <main>
         {alert}
+        {d.requests.length > 0 && page !== "Friends" && (
+          <aside className="requests">
+            <b>
+              {d.requests.length} pending{" "}
+              {d.requests.length === 1 ? "request" : "requests"}
+            </b>
+            <button onClick={() => navigate("Friends")}>Review requests</button>
+          </aside>
+        )}
         {message && (
           <aside role="status" className={code ? "code" : "toast"}>
             <div>

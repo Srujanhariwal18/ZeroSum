@@ -1,24 +1,57 @@
 # ZeroSum · Shared expenses
 
-One group, one private spreadsheet, one API writer. The independent React client talks to FastAPI over JSON. All financial decisions are made by the API. Track rent, utilities, travel, groceries, dining, shopping and other shared costs across 20 categories. The phone and desktop layouts share a single set of controls. The Join Group page and shared invitation field are intentionally absent while onboarding is under discussion.
+One group, one private spreadsheet, one API writer. The independent React client talks to FastAPI over JSON. All financial decisions are made by the API. Track rent, utilities, travel, groceries, dining, shopping and other shared costs across 20 categories. The phone and desktop layouts share a single set of controls. Friends enter a name and the shared code. The admin approves each browser before it can access any financial data.
 
-## Run on Windows
+## Quick start on Windows
 
-1. Extract the ZIP to a writable directory. Install Python 3.12 or newer with the Windows py launcher if needed.
-2. Double-click Start.cmd. It creates a project virtual environment and installs backend packages from PyPI. Internet access is needed for installation. The compiled client is included.
-3. Open http://localhost:8000 and choose **Owner setup**. Use the generated setup key printed in the terminal. Keep the window open. Ctrl+C stops the server. If the port is occupied, set ZEROSUM_PORT before launch and open the printed URL. Keep that origin stable.
-4. Use **Friends → Add member** to include a name in splits. A new name has no device access. The owner can issue a private reset for an existing member under **Manage member → Replace device**. Verify identity first. This revokes the current key immediately. The recipient uses **Recover access** with their saved name and the single-use reset code within 15 minutes. Only an active payer can approve their own bills.
-5. Reuse the same browser profile and origin. Lock ends access in that tab. An optional 6–12 digit PIN is requested on unlock. Access requires the registered browser key even with the right PIN. Clearing site data removes this key. Avoid private browsing for real records.
+Use PowerShell with Git and the Windows Python launcher for Python 3.12 or newer. The built frontend is included. Node.js is only needed to rebuild it.
 
-The launcher runs a local development ledger in .local/ledger.json. Keep .local/config.json with it and protect both files. A restart preserves records. Local data is independent of Google Sheets. To start a shared group, configure the cloud API below. No automatic migration from local mode is performed.
+```powershell
+git clone https://github.com/Srujanhariwal18/ZeroSum.git
+Set-Location ZeroSum
+.\Start.cmd
+```
 
-On Linux or macOS create a virtual environment, activate it, install with `python -m pip install -r backend/requirements.txt` and run `python backend/local.py`. Always use localhost for this build.
+If you already have the repo, run `git pull --ff-only` in it and then `.\Start.cmd`. The launcher installs Python packages from PyPI on first use. Open [localhost:8000](http://localhost:8000). Keep the terminal open. Ctrl+C stops the server. If necessary set `$env:ZEROSUM_PORT = '8100'` before starting and open the printed address. Reuse the same origin to retain browser access.
+
+**No external API credentials are needed in local mode.** The launcher stores a private ledger and generated keys in `%LOCALAPPDATA%\ZeroSum\local`. It keeps the virtual environment in `%LOCALAPPDATA%\ZeroSum\venv`. To use another private directory outside the repository, set ZEROSUM_HOME before the first launch. Old installations with a repository-local .local directory are imported once when the new folder has no configuration. The originals remain in place. Keep them private. The launcher never uploads your local ledger to Sheets.
+
+## How to use ZeroSum
+
+1. **Owner** — Choose Owner setup once. Enter your name and the private setup key printed by the launcher. An owner PIN is optional. Keep that setup key private.
+2. **Share** — Copy the group code displayed after setup or open Friends → Show group code. For an older installation with no viewable code, choose New group code. Rotation declines outstanding requests and leaves active members unchanged.
+3. **Friend** — Open the same site on your own browser. Enter your name and group code. The waiting screen can be closed and reopened. No email, phone, password or PIN is required to join.
+4. **Admin** — Open Friends. Check the request reference with your friend before approving. If you manually added the friend earlier, approval links that unclaimed profile and preserves its balance. A registered name always requires its existing device or recovery. Rejected requests grant no access.
+5. **Return** — The approved browser opens the dashboard automatically. The session lasts 30 days unless locked or revoked. Unlock with your optional PIN, or leave the field empty if none was set. Use separate browser profiles for different people.
+6. **Replace a lost device** — After verifying your friend privately, choose Friends → Manage member → Replace device. The existing device is revoked immediately. Send the single-use recovery code privately. Within 15 minutes the friend chooses Recover access and enters the saved name and recovery code. Existing records remain intact.
+
+Both launcher modes are loopback only. Test with separate browser profiles on the same computer. For friends on their own phones, use a shared HTTPS deployment as described below. Choose a stable public site address before creating real accounts. Browser keys stay on their original site.
+
+## Run against a Google spreadsheet from PowerShell
+
+Enable the [Google Sheets API](https://developers.google.com/workspace/sheets/api/quickstart/python) and obtain a [service account JSON credential](https://developers.google.com/workspace/guides/create-credentials). Store the credential **outside the repository**. Create a blank spreadsheet and share it as Editor with the JSON file's client_email. In the URL, use the part between /d/ and /edit as the spreadsheet ID.
+
+Run from the repository root, substituting your file path and ID.
+
+```powershell
+$env:GOOGLE_SERVICE_ACCOUNT_JSON = Get-Content -Raw -LiteralPath 'C:\Private\zerosum-service-account.json'
+$env:SHEET_ID = 'YOUR_SPREADSHEET_ID'
+.\Start.cmd sheets
+```
+
+Open [localhost:8001](http://localhost:8001). On a blank workbook the launcher generates APP_SECRET and SETUP_KEY and prints the setup key. It keeps per-workbook configuration under `%LOCALAPPDATA%\ZeroSum\sheets`. Protect and back up the matching config.json. An existing workbook requires its original config.json or both original APP_SECRET and SETUP_KEY environment variables. Do not start a second writer against a live workbook.
+
+The launcher uses Google Sheets API v4 with service account authentication. There is no Google API key, OAuth client ID, Firebase API key, SMS gateway, email service or OpenAI key to configure. The service account key is private. Close the shell after use to clear its process-scoped environment.
+
+**Source control** — This repository has no tracked .gitignore. Never commit config.json, .local, .env, service account files, backups, virtual environments or node_modules. Check staged paths and use explicit Git paths. For local-only exclusions add patterns to .git/info/exclude in your own clone.
+
+On Linux or macOS install backend/requirements.txt in a virtual environment outside the repository, then use `python -B backend/local.py` or `python -B backend/local.py sheets`.
 
 ## Google Sheets and deployment
 
 Use a **dedicated existing spreadsheet** and enable the Sheets API in the service account's Google Cloud project. Share that file with the service account email as an editor. Keep the sheet private from group members. Use a blank workbook or the exact headers in backend/storage.py. Missing tabs are created on first data access. The default unrelated sheet may remain. Never sort individual columns, insert formulas, rename tabs, edit or append rows while the API is running.
 
-Set these environment variables on the API host only.
+For a hosted API, set the following environment variables on the backend only. The frontend build uses only the public VITE_API_URL.
 
 | Variable | Value |
 | --- | --- |
@@ -44,7 +77,7 @@ Generate each secret independently with `python -c "import secrets; print(secret
 | EXPENSES | UUID, description, integer paise, payer, date, notes, creator, timestamps, status and category |
 | PARTICIPANTS | UUID, expense ID, member ID and share in paise |
 | SETTLEMENTS | UUID, sender, receiver, paise, date, status, notes, recorder and creation time |
-| SETTINGS | Key and value pairs for keyed invitation and PIN digests, activation digests and public device keys |
+| SETTINGS | Keyed invitation and PIN digests, invitation seed, pending and decided requests, reset metadata and public device keys |
 | ACTIVITY_LOGS | Operation UUID, actor, action, entity type and ID, keyed request fingerprint and UTC timestamp |
 
 Each approved expense counts once. The original API field visits is preserved for compatibility. Dates default to Indian time. The payer comes first, followed by the unique submitted participants. For equal splits, integer division assigns one extra paise to each of the first remainder participants. Exact splits require custom_shares mapping every participant UUID to nonnegative integer paise summing to the full bill. The ledger includes inactive members' prior balances. It computes paid minus assigned shares plus confirmed payments sent minus confirmed payments received. Every commit checks share totals, referenced participants, duplicate IDs and a zero group net.
@@ -57,9 +90,11 @@ The creator or admin may edit or soft-delete a bill. Editing replaces the split 
 
 Open /docs for the endpoint catalogue or /openapi.json for schemas. The browser implementation in frontend/api.ts serves as the signing example. Monetary inputs are positive integer paise up to 99,999,999,999 per entry. Every write uses a fresh canonical UUID Idempotency-Key. Reuse that UUID and identical body only for retries of the same operation.
 
-The shared-code registration API is retained for compatibility and is not linked from the UI. The device recovery endpoint requires an expiring reset credential. Registration sends name, code, optional pin and key (base64 raw P-256 public point). The group code only creates new names. A reserved name needs its private activation code. The non-exportable private key stays in IndexedDB. Browser binding is software-based, with no hardware attestation. The user must trust the browser and the frontend host. Each profile should belong to one person.
+POST /api/group/join accepts name, code and the public key. A 202 response contains a request UUID and grants no member session. GET /api/group/join/status uses the request UUID as X-Member and a signature from the requesting key. It returns a session only after approval and only while this device is still registered. Requests appear in the admin overview. PATCH /api/group/requests/{id}/approve or /reject requires the admin's signed session. Issuing a new code declines all pending requests. Legacy codes work until replaced. Recovery credentials are single-use and expire in 15 minutes.
 
-Authenticated calls send X-Member, X-Time (Unix seconds within five minutes), Idempotency-Key, X-Session and X-Signature. Sign the newline-joined member UUID, time string, operation UUID, uppercase HTTP method, path starting with /api and exact UTF-8 body (empty for GET). Use ECDSA P-256 SHA-256 with a base64 64-byte raw signature. POST /api/unlock uses the same signature without a session and accepts a pin field, empty if unset. Sessions expire after 12 hours. Lock clears the current tab's token. The per-IP fixed minute window permits 15 setup/join/unlock calls and 180 other requests. Add edge rate limits on public deployments.
+The browser generates a P-256 key pair. The public point is sent as base64 and the non-exportable private key stays in IndexedDB. This is software device binding. Anyone with access to the unlocked browser profile may use it. Lock shared computers and avoid private browsing for real records.
+
+Authenticated calls send X-Member, X-Time (Unix seconds within five minutes), Idempotency-Key, X-Session and X-Signature. Sign the newline-joined member UUID, time string, operation UUID, uppercase HTTP method, path starting with /api and exact UTF-8 body (empty for GET). Use ECDSA P-256 SHA-256 with a base64 64-byte raw signature. POST /api/unlock uses the same signature without a session and accepts a pin field, empty if unset. Sessions expire after 30 days. Lock clears the browser profile's session token. The per-IP fixed minute window permits 15 setup/join/unlock/recovery calls and 180 other requests. Add edge rate limits on public deployments.
 
 ## Recovery and scaling
 
@@ -69,11 +104,11 @@ The repository interface uses load and commit. One process serializes operations
 
 1. On an ambiguous timeout, the process pauses storage access for 190 seconds. Wait for any in-flight operation to finish before restarting. Check ACTIVITY_LOGS for the operation UUID and compare the corresponding records. An acknowledged retry with the same request returns the existing entity ID. Avoid submitting the same payment with a new UUID.
 2. If verification shows a mismatch, stop writes. Preserve a copy of the workbook, compare all six tabs with version history, restore a consistent version if necessary, then restart and verify totals. The audit log alone cannot restore the entire workbook. Maintain separate protected backups.
-3. For a lost device, verify the person independently, stop the API, and run `python recover.py MEMBER_UUID` in backend with the same environment as the API. For local mode set LOCAL_FILE to the absolute .local/ledger.json path and load APP_SECRET and SETUP_KEY from .local/config.json. Confirm the UUID. Deliver the new single-use activation code privately. Restart the API. Use Recover access in a fresh browser profile with the exact saved name and this code within 15 minutes. The old device loses access. Never use the shared invitation to recover an identity.
+3. For owner recovery or an offline reset, verify the person independently, stop the API, and run `python recover.py MEMBER_UUID` in backend with the same environment as the API. For local mode set LOCAL_FILE to the absolute ledger.json path in the private data directory and load APP_SECRET and SETUP_KEY from its config.json. Confirm the UUID. Deliver the new single-use activation code privately. Restart the API. Use Recover access in a fresh browser profile with the exact saved name and this code within 15 minutes. The old device loses access. Never use the shared invitation to recover an identity.
 
 ## Backups
 
-Local mode automatically saves the previous populated ledger on the first write each UTC hour under .local/backups. Set BACKUP_DIR to a private, persistent mounted directory to enable this in Sheets mode. Without it, no separate cloud snapshot is written. Backup files use authenticated encryption derived from APP_SECRET. Keep this key separately. The newest 168 hourly snapshots are retained. Arrange off-site replication of this directory. If the directory cannot be written the affected write fails.
+Both launcher modes save the previous populated ledger on the first write each UTC hour in a backups subfolder of the private data directory. On a hosted API, set BACKUP_DIR to a private, persistent mounted directory to enable snapshots. Without it, no separate hosted snapshot is written. Backup files use authenticated encryption derived from APP_SECRET. Keep this key separately. The newest 168 hourly snapshots are retained. Arrange off-site replication of this directory. If the directory cannot be written the affected write fails.
 
 With the original secret set, run `python backup.py /path/to/file.enc` from backend to verify a snapshot. With the API stopped, target a **new blank** spreadsheet or local file and append `--restore-empty`. Existing data is refused. Verify balances and revoke any restored keys that were superseded after the snapshot. Test recovery separately before pointing production at the restored workbook.
 

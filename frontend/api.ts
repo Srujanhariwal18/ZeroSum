@@ -35,6 +35,12 @@ export type Payment = Transfer & {
   settlement_date: string;
 };
 export type Summary = {
+  requests: {
+    id: string;
+    name: string;
+    created_at: string;
+    link: string | null;
+  }[];
   revision: string;
   reviews: Bill[];
   history_count: number;
@@ -52,7 +58,7 @@ const base =
   import.meta.env.VITE_API_URL ||
   (import.meta.env.DEV ? "http://localhost:8000" : "");
 const b64 = (a: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(a)));
-async function device() {
+async function device(recover = false) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const q = indexedDB.open("friends", 1);
     q.onupgradeneeded = () => q.result.createObjectStore("keys");
@@ -65,8 +71,13 @@ async function device() {
     q.onerror = () => reject(q.error);
   });
   if (old) return old;
-  if (localStorage.member)
-    throw Error("Device key missing. Contact the group owner.");
+  if ((localStorage.member || localStorage.requestId) && !recover) {
+    localStorage.removeItem("token");
+    localStorage.removeItem("requestId");
+    throw Error(
+      "This browser lost its device key. Use Recover access or contact your group admin.",
+    );
+  }
   const key = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     false,
@@ -82,8 +93,10 @@ async function device() {
   return key;
 }
 export async function api(path: string, method = "GET", data?: object) {
-  const key = await device();
-  const guest = path === "group/create" || path === "device/recover";
+  const key = await device(path === "device/recover");
+  const joining = path === "group/join";
+  const checking = path === "group/join/status";
+  const guest = joining || path === "group/create" || path === "device/recover";
   if (guest)
     data = {
       ...data,
@@ -91,7 +104,7 @@ export async function api(path: string, method = "GET", data?: object) {
     };
   const body = data ? JSON.stringify(data) : "";
   const url = "/api/" + path;
-  const id = localStorage.member || "";
+  const id = (checking ? localStorage.requestId : localStorage.member) || "";
   const ts = String(Math.floor(Date.now() / 1000));
   const hash = b64(
     await crypto.subtle.digest(
@@ -115,7 +128,7 @@ export async function api(path: string, method = "GET", data?: object) {
     Object.assign(headers, {
       "X-Member": id,
       "X-Time": ts,
-      "X-Session": sessionStorage.token || "",
+      "X-Session": localStorage.token || "",
       "X-Signature": b64(sig),
     });
   }
@@ -126,10 +139,16 @@ export async function api(path: string, method = "GET", data?: object) {
   });
   const out = await res.json();
   if (res.status < 500) sessionStorage.removeItem(hash);
-  if (res.status === 401) sessionStorage.removeItem("token");
+  if (res.status === 401) localStorage.removeItem("token");
+  if (checking && [401, 404].includes(res.status))
+    localStorage.removeItem("requestId");
   if (!res.ok) throw Error(out.detail || "Request failed");
-  if (guest) localStorage.member = out.id;
-  if (out.session) sessionStorage.token = out.session;
+  if (joining) localStorage.requestId = out.id;
+  else if (guest || (checking && out.status === "approved")) {
+    localStorage.member = out.member_id || out.id;
+    localStorage.removeItem("requestId");
+  }
+  if (out.session) localStorage.token = out.session;
   return out;
 }
 export const categories = [

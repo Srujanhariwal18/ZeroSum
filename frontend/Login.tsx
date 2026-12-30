@@ -1,90 +1,143 @@
 import { useState } from "react";
+import { Clock3, RefreshCw } from "lucide-react";
 import { Field, Form, type Save } from "./controls";
 
-export function Login({ save }: { save: Save }) {
+export function Login({
+  save,
+  pending,
+  retry,
+}: {
+  save: Save;
+  pending: boolean;
+  retry: () => void;
+}) {
   const registered = !!localStorage.member;
-  const [mode, setMode] = useState<"unlock" | "setup" | "recover" | "locked">(
-    registered ? "unlock" : "locked",
+  const start = registered ? "unlock" : "join";
+  const [mode, change] = useState<"unlock" | "setup" | "recover" | "join">(
+    start,
   );
   const unlock = mode === "unlock",
-    setup = mode === "setup";
+    setup = mode === "setup",
+    join = mode === "join";
+  if (pending)
+    return (
+      <section className="login waiting" aria-live="polite">
+        <Clock3 size={35} />
+        <h2>Waiting for approval</h2>
+        <p>
+          Your request is with the group admin. This screen will update
+          automatically. You can also come back later on this browser.
+        </p>
+        <p>
+          Request reference{" "}
+          <code>{localStorage.requestId?.slice(0, 8).toUpperCase()}</code>
+        </p>
+        <button onClick={retry} className="wide">
+          <RefreshCw size={17} /> Check status
+        </button>
+      </section>
+    );
   return (
     <section className="login">
       <h2>
-        {unlock
-          ? "Unlock this device"
-          : setup
-            ? "Owner setup"
-            : mode === "recover"
-              ? "Recover access"
-              : "Device not linked"}
+        {join
+          ? "Join your group"
+          : unlock
+            ? "Unlock this device"
+            : setup
+              ? "Owner setup"
+              : "Recover access"}
       </h2>
-      {mode === "locked" ? (
-        <>
-          <p>
-            Open ZeroSum on your registered device. If you lost access, ask your
-            group admin to reset it.
-          </p>
-          <button className="primary wide" onClick={() => setMode("recover")}>
-            Recover access
-          </button>
-          <button className="link" onClick={() => setMode("setup")}>
-            Owner setup
-          </button>
-        </>
-      ) : (
-        <>
-          <p>
-            {unlock
-              ? "Enter your PIN or leave it blank if you didn’t set one."
+      <p>
+        {join
+          ? "Use the code from your group admin. Once approved, this browser will remember you."
+          : unlock
+            ? "Enter your PIN if you set one. Otherwise, leave it blank."
+            : setup
+              ? "Use the setup key from your server to create the first owner."
+              : "Enter your saved name and the private reset code from your admin."}
+      </p>
+      <Form
+        key={mode}
+        title={
+          join
+            ? "Join group"
+            : unlock
+              ? "Unlock"
               : setup
-                ? "Use the server setup key to create the first owner."
-                : "Use your existing name and the private recovery code issued by your admin."}
-          </p>
-          <Form
-            key={mode}
-            title={
-              unlock ? "Unlock" : setup ? "Create group" : "Restore device"
-            }
-            submit={(body) =>
-              save(
-                unlock ? "unlock" : setup ? "group/create" : "device/recover",
-                "POST",
-                body,
-              )
-            }
-          >
-            {!unlock && (
-              <>
-                <Field label="Your name" name="name" required maxLength={70} />
-                <Field
-                  label={setup ? "Owner setup key" : "Recovery code"}
-                  name="code"
-                  type="password"
-                  required
-                  autoComplete="off"
-                />
-              </>
-            )}
+                ? "Create group"
+                : "Restore device"
+        }
+        submit={(body) =>
+          save(
+            join
+              ? "group/join"
+              : unlock
+                ? "unlock"
+                : setup
+                  ? "group/create"
+                  : "device/recover",
+            "POST",
+            body,
+          )
+        }
+      >
+        {!unlock && (
+          <>
             <Field
-              label={unlock ? "PIN" : "Optional PIN (6–12 digits)"}
-              type="password"
-              name="pin"
-              inputMode="numeric"
-              pattern="[0-9]{6,12}"
+              label="Your name"
+              placeholder="Full name"
+              name="name"
+              required
+              maxLength={70}
+              autoComplete="name"
+            />
+            <Field
+              label={
+                join
+                  ? "Group code"
+                  : setup
+                    ? "Owner setup key"
+                    : "Recovery code"
+              }
+              name="code"
+              placeholder={join ? "ZS-XXXXX-XXXXX" : undefined}
+              type={join ? "text" : "password"}
+              autoCapitalize="characters"
+              spellCheck={false}
+              required
               autoComplete="off"
             />
-          </Form>
-          <button
-            className="link"
-            onClick={() =>
-              setMode(unlock ? "recover" : registered ? "unlock" : "locked")
-            }
-          >
-            {unlock ? "Recover access" : "Back"}
+          </>
+        )}
+        {!join && (
+          <Field
+            label={unlock ? "PIN" : "Optional PIN (6–12 digits)"}
+            type="password"
+            name="pin"
+            inputMode="numeric"
+            pattern="[0-9]{6,12}"
+            autoComplete="off"
+          />
+        )}
+      </Form>
+      <div className="row">
+        {(join || unlock) && (
+          <button className="link" onClick={() => change("recover")}>
+            Recover access
           </button>
-        </>
-      )}
+        )}
+        {join && (
+          <button className="link" onClick={() => change("setup")}>
+            Owner setup
+          </button>
+        )}
+        {!join && !unlock && (
+          <button className="link" onClick={() => change(start)}>
+            Back
+          </button>
+        )}
+      </div>
     </section>
   );
 }

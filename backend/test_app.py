@@ -26,22 +26,40 @@ client = TestClient(a.app)
 
 
 class User:
-    def __init__(self, name, code=None, status=201):
+    def __init__(self, name, code=None, status=201, *, pending=False, recovery=False):
         self.key = ec.generate_private_key(ec.SECP256R1())
         key = base64.b64encode(
             self.key.public_key().public_bytes(
                 Encoding.X962, PublicFormat.UncompressedPoint
             )
         ).decode()
+        joining = bool(code) and not recovery
+        path = (
+            "group/join"
+            if joining
+            else "device/recover"
+            if recovery
+            else "group/create"
+        )
+        payload = dict(name=name, code=code or "b" * 32, key=key)
+        if not joining:
+            payload["pin"] = "123456"
         d = self.call(
-            "POST",
-            "group/join" if code else "group/create",
-            dict(name=name, code=code or "b" * 32, key=key, pin="123456"),
-            status,
+            "POST", path, payload, 202 if joining and status == 201 else status
         )
         self.id = d.get("id")
         self.token = d.get("session", "")
         self.code = d.get("invite")
+        if not code:
+            User.owner = self
+        if joining and not pending and self.id:
+            User.owner.call("PATCH", f"group/requests/{self.id}/approve")
+            self.finish()
+
+    def finish(self):
+        d = self.call("GET", "group/join/status")
+        self.id = d["member_id"]
+        self.token = d["session"]
 
     def call(self, method, path, data=None, status=200, op=None):
         op = op or str(uuid4())
@@ -76,12 +94,12 @@ def test_identity():
     User("New", "badinvitation", 403)
     v.call("PATCH", "members/" + u.id, dict(name="X"), 403)
     c = u.call("POST", "members", dict(name="Kit"), 201)
-    w = User("Kit", c["activation"])
+    w = User("Kit", u.code)
     assert w.id == c["id"]
     w.token = ""
     w.call("GET", "members", status=401)
     w.call("POST", "unlock", dict(pin="000000"), 403)
-    w.token = w.call("POST", "unlock", dict(pin="123456"))["session"]
+    w.token = w.call("POST", "unlock", dict(pin=""))["session"]
     assert len(w.call("GET", "members")) == 3
     w.key = v.key
     w.call("GET", "members", status=401)
@@ -317,9 +335,9 @@ def test_recovery_and_revocation(monkeypatch, capsys):
     code = capsys.readouterr().out.strip().split()[-1]
     a.cache = None
     v.call("GET", "balances", status=401)
-    w = User("friend", code)
+    w = User("friend", code, recovery=True)
     assert w.id == v.id and w.call("GET", "balances/" + w.id)["net"] == -300
-    User("friend", code, 403)
+    User("friend", code, 403, recovery=True)
 
 
 def test_tampered_ledger_and_expiry():
@@ -403,10 +421,10 @@ def test_online_recovery():
     stale = u.call("POST", path)["activation"]
     v.call("GET", "balances", status=401)
     code = u.call("POST", path)["activation"]
-    User("Friend", stale, 403)
-    w = User("Friend", code)
+    User("Friend", stale, 403, recovery=True)
+    w = User("Friend", code, recovery=True)
     assert w.id == v.id
-    User("Friend", code, 403)
+    User("Friend", code, 403, recovery=True)
 
 
 def test_optimal():
@@ -474,7 +492,7 @@ def test_recovery_expiration(monkeypatch):
     code = u.call("POST", "members/" + v.id + "/recover")["activation"]
     future = time.time() + 901
     monkeypatch.setattr(time, "time", lambda: future)
-    User("Member", code, 403)
+    User("Member", code, 403, recovery=True)
 
 
 def test_balance_plan_randomized():
@@ -551,3 +569,120 @@ def test_restore_refuses_nonempty_target(tmp_path):
     assert restore().returncode == 0
     assert a.Local(target).load()["EXPENSES"][0]["amount_paise"] == 120000
     assert restore().returncode != 0
+
+
+def test_join_is_private_until_approved():
+    owner = User("Owner")
+    guest = User("Friend", owner.code.lower(), pending=True)
+    assert not guest.token
+    assert guest.call("GET", "group/join/status") == {"status": "pending"}
+    for endpoint in (
+        "members",
+        "balances",
+        "analytics/overview",
+        "expenses",
+        "group/invite",
+    ):
+        guest.call("GET", endpoint, status=401)
+    assert len(owner.call("GET", "members")) == 1
+    request = owner.call("GET", "analytics/overview")["requests"][0]
+    assert request["id"] == guest.id and "key" not in request
+    other = User("Other", owner.code)
+    assert other.call("GET", "analytics/overview")["requests"] == []
+    other.call("GET", "group/invite", status=403)
+    path = f"group/requests/{guest.id}/approve"
+    other.call("PATCH", path, status=403)
+    key = guest.key
+    guest.key = other.key
+    guest.call("GET", "group/join/status", status=401)
+    guest.key = key
+    owner.call("PATCH", path)
+    owner.call("PATCH", path, status=409)
+    a.cache = None
+    guest.finish()
+    assert guest.call("GET", "analytics/overview")["me"] == guest.id
+    User(" FRIEND ", owner.code, 409)
+
+
+def test_rejection_and_code_rotation():
+    owner = User("Owner")
+    guest = User("First", owner.code, pending=True)
+    User("FIRST", owner.code, 409)
+    owner.call("PATCH", f"group/requests/{guest.id}/reject")
+    assert guest.call("GET", "group/join/status") == {"status": "rejected"}
+    guest.call("GET", "members", status=401)
+    second = User("First", owner.code, pending=True)
+    next_code = owner.call("POST", "group/invite")["invite"]
+    assert second.call("GET", "group/join/status") == {"status": "rejected"}
+    assert owner.call("GET", "group/invite")["invite"] == next_code
+    User("First", owner.code, 403)
+    User("First", next_code)
+
+
+def test_approval_preserves_unclaimed_ledger():
+    owner = User("Owner")
+    id = owner.call("POST", "members", dict(name="Sam"), 201)["id"]
+    owner.call("POST", "expenses", dict(bill(owner, 10000), participants=[id]), 201)
+    sam = User("sam", owner.code)
+    assert sam.id == id and sam.call("GET", "balances/" + id)["net"] == -5000
+    owner.call("POST", "members/" + id + "/recover")
+    User("sam", owner.code, 409)
+
+
+def test_session_lifetime_and_pinless_unlock(monkeypatch):
+    owner = User("Owner")
+    friend = User("Friend", owner.code)
+    now = int(time.time())
+    expiry = int(friend.token.split(".")[0])
+    assert abs(expiry - now - 30 * 86400) < 10
+    monkeypatch.setattr(time, "time", lambda: expiry)
+    friend.call("GET", "members", status=401)
+    friend.token = friend.call("POST", "unlock", dict(pin=""))["session"]
+    assert friend.call("GET", "group/details")["me"]["member_id"] == friend.id
+
+
+def test_reset_before_first_poll_revokes_request():
+    owner = User("Owner")
+    friend = User("Friend", owner.code, pending=True)
+    owner.call("PATCH", f"group/requests/{friend.id}/approve")
+    profile = owner.call("GET", "members")[1]["member_id"]
+    code = owner.call("POST", "members/" + profile + "/recover")["activation"]
+    friend.call("GET", "group/join/status", status=401)
+    assert User("Friend", code, recovery=True).id == profile
+    friend.call("GET", "group/join/status", status=401)
+
+
+def test_concurrent_approval_is_single_use():
+    from concurrent.futures import ThreadPoolExecutor
+
+    owner = User("Owner")
+    friend = User("Friend", owner.code, pending=True)
+
+    def attempt(n):
+        try:
+            owner.call("PATCH", f"group/requests/{friend.id}/approve")
+            return True
+        except AssertionError as err:
+            assert "already handled" in str(err)
+            return False
+
+    with ThreadPoolExecutor(4) as pool:
+        assert sum(pool.map(attempt, range(4))) == 1
+    assert len(owner.call("GET", "members")) == 2
+
+
+def test_old_group_codes_upgrade():
+    owner = User("Owner")
+    old = "abCd12345_9"
+    d = a.store.load()
+    a.setting(d, "invite", a.digest(old))
+    d["SETTINGS"] = [
+        row for row in d["SETTINGS"] if row["setting_key"] != "invite-seed"
+    ]
+    a.store.commit(a.cache, d)
+    a.cache = None
+    assert owner.call("GET", "group/invite")["invite"] is None
+    User("First", old, pending=True)
+    new = owner.call("POST", "group/invite")["invite"]
+    User("First", old, 403)
+    assert User("First", new).token
