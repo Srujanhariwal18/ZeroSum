@@ -136,7 +136,13 @@ def main():
         expect(a.locator(".queue code")).to_have_text(
             b.locator(".waiting code").inner_text()
         )
-        click(a, "Reject")
+        with a.expect_response(
+            lambda r: r.url.endswith("/reject") and r.request.method == "PATCH"
+        ) as rejected:
+            click(a, "Reject")
+        assert rejected.value.status == 200
+        expect(a.locator(".queue")).to_have_count(0)
+        b.bring_to_front()
         expect(b.get_by_role("alert")).to_contain_text(
             "Request declined", timeout=15000
         )
@@ -145,7 +151,13 @@ def main():
         click(b, "Join group")
         expect(b.get_by_text("Waiting for approval")).to_be_visible()
         click(a, "Refresh")
-        click(a, "Approve")
+        with a.expect_response(
+            lambda r: r.url.endswith("/approve") and r.request.method == "PATCH"
+        ) as approved:
+            click(a, "Approve")
+        assert approved.value.status == 200
+        expect(a.locator(".queue")).to_have_count(0)
+        b.bring_to_front()
         expect(b.get_by_text("Bob (you)")).to_be_visible(timeout=15000)
         b.close()
         b = open_friend()
@@ -168,6 +180,7 @@ def main():
         a.set_viewport_size({"width": 1320, "height": 920})
         shot(a, "dashboard")
         a.set_viewport_size({"width": 375, "height": 810})
+        b.bring_to_front()
         expect(b.get_by_text("You owe")).to_be_visible(timeout=18000)
         click(b, "Settle")
         click(b, "Use amount")

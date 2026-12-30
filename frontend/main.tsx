@@ -172,11 +172,18 @@ function App() {
   }
   useEffect(() => {
     if (!pending) return;
-    void status();
-    const t = setInterval(() => {
+    const checkNow = () => {
       if (!document.hidden) void status();
-    }, 5000);
-    return () => clearInterval(t);
+    };
+    checkNow();
+    const t = setInterval(checkNow, 5000);
+    document.addEventListener("visibilitychange", checkNow);
+    window.addEventListener("online", checkNow);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", checkNow);
+      window.removeEventListener("online", checkNow);
+    };
   }, [pending]);
   useEffect(() => {
     const changed = (event: StorageEvent) => {
