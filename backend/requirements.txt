@@ -1,0 +1,6 @@
+cryptography==51.0.1
+fastapi==0.170.7
+google-auth==2.63.7
+pydantic==2.14.4
+requests==2.34.2
+uvicorn==0.58.0

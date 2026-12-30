@@ -1,0 +1,15 @@
+.env*
+.venv/
+node_modules/
+dist/
+*.json.tmp
+*.tmp
+*.local.json
+*.pem
+*service*account*.json
+credentials*.json
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.local/
+*.zip
