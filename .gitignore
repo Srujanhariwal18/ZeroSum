@@ -13,3 +13,6 @@ __pycache__/
 .ruff_cache/
 .local/
 *.zip
+
+zs-*.enc
+backups/

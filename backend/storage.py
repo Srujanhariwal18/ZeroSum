@@ -3,12 +3,15 @@ import os
 import random
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import requests
 from fastapi import HTTPException
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.service_account import Credentials
+
+from backup import snapshot
 
 FIELDS = {
     k: v.split()
@@ -45,6 +48,7 @@ class Local:
         )
 
     def commit(self, old, new):
+        snapshot(old, self.path.parent / "backups")
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(new), encoding="utf8")
         tmp.replace(self.path)
@@ -81,6 +85,9 @@ class Sheets:
                 )
                 if r.ok:
                     return r.json()
+                if body and r.status_code == 400 and "range" in r.text.lower():
+                    self.ids = {}
+                    raise HTTPException(409, "Workbook changed. Refresh before saving.")
                 if r.status_code != 429 and (body or r.status_code < 500):
                     break
             except (requests.RequestException, GoogleAuthError, ValueError):
@@ -90,12 +97,32 @@ class Sheets:
                 time.sleep(2**i + random.random())
         unavailable()
 
+    def changed(self):
+        if time.monotonic() < self.uncertain:
+            unavailable()
+        if not self.ids:
+            return True
+        data = self.call(params={"fields": "namedRanges(namedRangeId,name)"})
+        return self.marker(data) != self.guard or self.guard is None
+
+    @staticmethod
+    def marker(data):
+        return next(
+            (
+                n["namedRangeId"]
+                for n in data.get("namedRanges", [])
+                if n["name"] == "ZeroSumRevision"
+            ),
+            None,
+        )
+
     def init(self):
         meta = self.call(
             params={
-                "fields": "sheets(properties(sheetId,title,gridProperties(rowCount)))"
+                "fields": "namedRanges(namedRangeId,name),sheets(properties(sheetId,title,gridProperties(rowCount)))"
             }
         )
+        self.guard = self.marker(meta)
         self.ids = {
             p["title"]: p["sheetId"] for p in (x["properties"] for x in meta["sheets"])
         }
@@ -143,8 +170,7 @@ class Sheets:
     def load(self):
         if time.monotonic() < self.uncertain:
             unavailable()
-        if not self.ids:
-            self.init()
+        self.init()
         data = self.call(
             "/values:batchGet",
             params={
@@ -164,7 +190,39 @@ class Sheets:
         return db
 
     def commit(self, old, new):
+        snapshot(old)
+        # Updating a missing named range invalidates the batch. Each writer replaces
+        # the observed marker with a new ID in the same request as the data.
+        marker = uuid4().hex if self.guard else "ZeroSumFirstRevision"
+        region = dict(
+            sheetId=self.ids["SETTINGS"],
+            startRowIndex=0,
+            endRowIndex=1,
+            startColumnIndex=0,
+            endColumnIndex=1,
+        )
         ops = []
+        if self.guard:
+            ops.append(
+                {
+                    "updateNamedRange": {
+                        "namedRange": {"namedRangeId": self.guard, "range": region},
+                        "fields": "range",
+                    }
+                }
+            )
+            ops.append({"deleteNamedRange": {"namedRangeId": self.guard}})
+        ops.append(
+            {
+                "addNamedRange": {
+                    "namedRange": {
+                        "namedRangeId": marker,
+                        "name": "ZeroSumRevision",
+                        "range": region,
+                    }
+                }
+            }
+        )
         for k, cols in FIELDS.items():
             needed = len(new[k]) + 1
             if needed > self.capacity[k]:
@@ -204,13 +262,66 @@ class Sheets:
                         }
                     }
                 )
+        # Read back only changed row intervals, including any cleared tail.
+        titles = {v: k for k, v in self.ids.items()}
+        checks = []
+        for op in ops:
+            if "updateCells" in op:
+                patch = op["updateCells"]
+                start = patch["start"]
+                k = titles[start["sheetId"]]
+                i = start["rowIndex"]
+                j = i + len(patch["rows"])
+                checks.append((k, i, j, new[k][i - 1 : j - 1]))
+            if "repeatCell" in op:
+                area = op["repeatCell"]["range"]
+                checks.append(
+                    (
+                        titles[area["sheetId"]],
+                        area["startRowIndex"],
+                        area["endRowIndex"],
+                        [],
+                    )
+                )
         self.ids = {}
         try:
             self.call(":batchUpdate", {"requests": ops})
-        except HTTPException:
+        except HTTPException as ex:
+            if ex.status_code == 409:
+                raise
             # Never replay an ambiguous write. Allow time for the server to finish.
             self.uncertain = time.monotonic() + 190
             raise
-        if self.load() != new:
+        self.init()
+        if self.guard == marker and len(checks) <= 50:
+            ranges = [
+                f"'{k}'!A{i + 1}:{chr(64 + len(FIELDS[k]))}{j}" for k, i, j, _ in checks
+            ]
+            result = self.call(
+                "/values:batchGet",
+                params={"ranges": ranges, "valueRenderOption": "UNFORMATTED_VALUE"},
+            )
+            match = True
+            for (k, _, _, rows), block in zip(
+                checks, result["valueRanges"], strict=True
+            ):
+                values = block.get("values", [])
+                actual = [r + [""] * (len(FIELDS[k]) - len(r)) for r in values]
+                expected = [[r[c] for c in FIELDS[k]] for r in rows]
+                if actual != expected:
+                    match = False
+            if match:
+                return
+        observed = self.load()
+        if self.guard != marker:
+            if any(
+                log["log_id"] == new["ACTIVITY_LOGS"][-1]["log_id"]
+                for log in observed["ACTIVITY_LOGS"]
+            ):
+                self.ids = {}
+                new.update(observed)
+                return
+            unavailable()
+        if observed != new:
             self.uncertain = float("inf")
             unavailable()

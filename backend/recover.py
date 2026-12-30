@@ -2,6 +2,7 @@
 
 import argparse
 import secrets
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -34,6 +35,7 @@ def main():
     setting(data, "pin:" + id, "")
     code = secrets.token_urlsafe(24)
     setting(data, "claim:" + digest(code), id)
+    setting(data, "expiry:" + digest(code), str(int(time.time()) + 900))
     data["ACTIVITY_LOGS"].append(
         dict(
             log_id=uid(),

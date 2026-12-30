@@ -11,6 +11,7 @@ export type Member = {
   received: number;
 };
 export type Bill = {
+  updated_at: string;
   expense_id: string;
   description: string;
   amount_paise: number;
@@ -34,6 +35,10 @@ export type Payment = Transfer & {
   settlement_date: string;
 };
 export type Summary = {
+  revision: string;
+  reviews: Bill[];
+  history_count: number;
+  payment_count: number;
   me: string;
   members: Member[];
   expenses: Bill[];
@@ -43,7 +48,9 @@ export type Summary = {
   outstanding: number;
   visits: number;
 } & Record<"daily" | "weekly" | "monthly" | "category", Record<string, number>>;
-const base = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const base =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? "http://localhost:8000" : "");
 const b64 = (a: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(a)));
 async function device() {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -76,7 +83,7 @@ async function device() {
 }
 export async function api(path: string, method = "GET", data?: object) {
   const key = await device();
-  const guest = path === "group/create" || path === "group/join";
+  const guest = path === "group/create" || path === "device/recover";
   if (guest)
     data = {
       ...data,
@@ -99,7 +106,7 @@ export async function api(path: string, method = "GET", data?: object) {
     "Idempotency-Key": op,
   };
   if (!guest) {
-    const msg = [id, ts, op, method, url, body].join("\n");
+    const msg = [id, ts, op, method, url.split("?")[0], body].join("\n");
     const sig = await crypto.subtle.sign(
       { name: "ECDSA", hash: "SHA-256" },
       key.privateKey,
@@ -126,13 +133,26 @@ export async function api(path: string, method = "GET", data?: object) {
   return out;
 }
 export const categories = [
+  "Other",
+  "Groceries",
+  "Rent",
+  "Utilities",
+  "Travel",
+  "Transport",
+  "Shopping",
+  "Dining",
+  "Entertainment",
+  "Health",
+  "Education",
+  "Subscriptions",
+  "Gifts",
+  "Household",
   "Tea",
   "Coffee",
   "Snacks",
   "Breakfast",
   "Lunch",
   "Dinner",
-  "Other",
 ];
 export const today = () =>
   new Date(Date.now() + 19800000).toISOString().slice(0, 10);

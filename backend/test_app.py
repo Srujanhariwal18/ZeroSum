@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
 
+os.environ.pop("BACKUP_DIR", None)
 os.environ.update(APP_SECRET="a" * 40, SETUP_KEY="b" * 32, LOCAL_FILE="test.json")
 import main as a
 
@@ -108,10 +109,15 @@ def test_scenario():
         -5000,
         -4000,
     ]
-    x.call("DELETE", "expenses/" + e, status=403)
-    s.call("PUT", "expenses/" + e, bill(s, 10000, x, y))
+    v = s.call("GET", "expenses/" + e)["updated_at"]
+    x.call("DELETE", "expenses/" + e, dict(version=v), status=403)
+    s.call("PUT", "expenses/" + e, dict(bill(s, 10000, x, y), version=v))
     assert s.call("GET", "expenses/" + e)["shares"][s.id] == 3334
-    s.call("DELETE", "expenses/" + e)
+    s.call(
+        "DELETE",
+        "expenses/" + e,
+        dict(version=s.call("GET", "expenses/" + e)["updated_at"]),
+    )
     assert s.call("GET", "balances/" + s.id)["net"] == 0
     s.call("PATCH", "members/" + y.id + "/deactivate")
     s.call("POST", "expenses", bill(s, 100, y), 422)
@@ -121,7 +127,7 @@ def test_scenario():
 def test_payment():
     u = User("U")
     v = User("V", u.code)
-    v.call("POST", "expenses", bill(u, 20000, v), 201)
+    u.call("POST", "expenses", bill(u, 20000, v), 201)
     s = v.call("GET", "settlements/suggestions")[0]
     s.update(settlement_date="2026-01-02")
     p = v.call("POST", "settlements", s, 201)["id"]
@@ -143,7 +149,7 @@ def test_concurrent_and_retry():
 
     u = User("Owner")
     v = User("Friend", u.code)
-    b = bill(v, 10000, u)
+    b = bill(u, 10000, v)
     op = str(uuid4())
 
     def submit(i):
@@ -166,7 +172,9 @@ def test_lost_ack(monkeypatch):
 
     def failed(old, new):
         commit(old, new)
-        a.unavailable()
+        from storage import unavailable
+
+        unavailable()
 
     monkeypatch.setattr(a.store, "commit", failed)
     op = str(uuid4())
@@ -208,7 +216,7 @@ def test_sheets_transport(monkeypatch):
 
 
 def test_sheets_batch(monkeypatch):
-    from storage import FIELDS, Sheets, empty
+    from storage import Sheets, empty
 
     s = Sheets.__new__(Sheets)
     s.ids = {}
@@ -216,9 +224,12 @@ def test_sheets_batch(monkeypatch):
     tables = {}
     names = {}
 
+    markers = []
+
     def fake(path="", body=None, params=None):
         if path == "":
             return {
+                "namedRanges": markers,
                 "sheets": [
                     {
                         "properties": {
@@ -228,13 +239,36 @@ def test_sheets_batch(monkeypatch):
                         }
                     }
                     for id, k in names.items()
-                ]
+                ],
             }
         if path == "/values:batchGet":
-            return {"valueRanges": [{"values": tables[k]} for k in FIELDS]}
+            import re
+
+            result = []
+            for area in params["ranges"]:
+                name, _, bounds = area.partition("!")
+                rows = tables[name.strip("'")]
+                if bounds:
+                    lo, hi = map(int, re.findall(r"[0-9]+", bounds))
+                    rows = rows[lo - 1 : hi]
+                result.append({"values": rows})
+            return {"valueRanges": result}
         assert path == ":batchUpdate"
         for req in body["requests"]:
-            if "addSheet" in req:
+            if "updateNamedRange" in req:
+                if (
+                    not markers
+                    or markers[0]["namedRangeId"]
+                    != req["updateNamedRange"]["namedRange"]["namedRangeId"]
+                ):
+                    raise a.HTTPException(409, "stale")
+            elif "deleteNamedRange" in req:
+                markers.clear()
+            elif "addNamedRange" in req:
+                if markers:
+                    raise a.HTTPException(409, "duplicate")
+                markers.append(req["addNamedRange"]["namedRange"])
+            elif "addSheet" in req:
                 p = req["addSheet"]["properties"]
                 names[p["sheetId"]] = p["title"]
                 tables[p["title"]] = []
@@ -254,17 +288,24 @@ def test_sheets_batch(monkeypatch):
 
     monkeypatch.setattr(s, "call", fake)
     assert s.load() == empty()
+    import copy
+
+    stale = copy.copy(s)
     a.store = s
     u = User("Ann")
+    with pytest.raises(a.HTTPException, match="409"):
+        stale.commit(empty(), a.cache)
     v = User("Vic", u.code)
     e = u.call("POST", "expenses", bill(v, 123, v, u), 201)
-    u.call("PUT", "expenses/" + e["id"], bill(u, 10))
+    u.call("PUT", "expenses/" + e["id"], dict(bill(u, 10), version=e["version"]))
     assert len(s.load()["PARTICIPANTS"]) == 1
     assert s.load()["EXPENSES"][0]["amount_paise"] == 10
 
 
 def test_recovery_and_revocation(monkeypatch, capsys):
-    import recover, sys
+    import sys
+
+    import recover
 
     u = User("owner")
     v = User("friend", u.code)
@@ -298,3 +339,215 @@ def test_mass_registration():
         u.call("POST", "members", {"name": "Friend " + str(i)}, 201)
     a.cache = None
     assert len(u.call("GET", "members")) == 101
+
+
+def test_stale_and_deleted():
+    u = User("Admin")
+    v = User("Guest", u.code)
+    b = bill(v, 10000, u)
+    res = v.call("POST", "expenses", b, 201)
+    path = "expenses/" + res["id"]
+    ver = dict(version=res["version"])
+    changed = v.call("PUT", path, dict(b, **ver, amount_paise=20000))
+    u.call("PUT", path, dict(b, **ver, notes="stale"), 409)
+    u.call("DELETE", path, ver, 409)
+    assert u.call("GET", path)["amount_paise"] == 20000
+    u.call("DELETE", path, dict(version=changed["version"]))
+    for key in (path, path + "/activity"):
+        v.call("GET", key, status=404)
+    assert (
+        v.call("GET", "expenses")
+        == v.call("GET", "analytics/overview")["expenses"]
+        == []
+    )
+    v.call("GET", "audit", status=403)
+    assert u.call("GET", "audit")[0]["details"]["before"]["amount_paise"] == 20000
+
+
+def test_review():
+    u = User("Admin")
+    v = User("Payer", u.code)
+    w = User("Observer", u.code)
+    res = u.call("POST", "expenses", bill(v, 900, u), 201)
+    path = "expenses/" + res["id"]
+    ver = dict(version=res["version"])
+    assert u.call("GET", "analytics/overview")["total"] == 0
+    u.call("PATCH", path + "/approve", ver, 403)
+    v.call("PATCH", path + "/approve", ver)
+    assert w.call("GET", "analytics/overview")["total"] == 900
+
+    def review(user, name, status=200):
+        user.call(
+            "PATCH",
+            path + "/" + name,
+            dict(
+                version=user.call("GET", path)["updated_at"], reason="Incorrect split"
+            ),
+            status,
+        )
+
+    review(w, "dispute", 403)
+    review(v, "dispute")
+    assert v.call("GET", "analytics/overview")["total"] == 0
+    review(v, "reject", 403)
+    review(u, "resolve")
+    review(v, "approve")
+    assert len(v.call("GET", path + "/activity")) == 5
+
+
+def test_online_recovery():
+    u = User("Admin")
+    v = User("Friend", u.code)
+    path = "members/" + v.id + "/recover"
+    v.call("POST", path, status=403)
+    stale = u.call("POST", path)["activation"]
+    v.call("GET", "balances", status=401)
+    code = u.call("POST", path)["activation"]
+    User("Friend", stale, 403)
+    w = User("Friend", code)
+    assert w.id == v.id
+    User("Friend", code, 403)
+
+
+def test_optimal():
+    from finance import greedy, suggestions
+
+    rows = {i: dict(net=n) for i, n in enumerate([-8, -7, -5, 10, 8, 2])}
+    plan = suggestions(rows)
+    assert len(plan) == 4 and len(plan) < len(greedy(rows))
+    for x in plan:
+        rows[x["from_member_id"]]["net"] += x["amount_paise"]
+        rows[x["to_member_id"]]["net"] -= x["amount_paise"]
+    assert all(x["net"] == 0 for x in rows.values())
+
+
+def test_snapshots(tmp_path):
+    from backup import read
+
+    u = User("Admin")
+    u.call("POST", "expenses", bill(u, 200), 201)
+    path = next((tmp_path / "backups").glob("*.enc"))
+    saved = read(path)
+    assert saved["MEMBERS"][0]["member_id"] == u.id
+    a.validate(saved)
+    assert b"Admin" not in path.read_bytes()
+
+
+def test_custom_shares():
+    u = User("Owner")
+    v = User("Member", u.code)
+    b = dict(
+        bill(u, 2000000, v),
+        category="Rent",
+        description="Apartment",
+        custom_shares={u.id: 1200000, v.id: 800000},
+    )
+    u.call("POST", "expenses", b, 201)
+    assert u.call("GET", "analytics/overview")["category"] == {"Rent": 2000000}
+    assert v.call("GET", "balances/" + v.id)["net"] == -800000
+    for custom in (
+        {u.id: 2000000},
+        {u.id: 2000001, v.id: -1},
+        {u.id: 1200000, v.id: 800001},
+        {u.id: 1200000.5, v.id: 799999.5},
+    ):
+        u.call("POST", "expenses", dict(b, custom_shares=custom), 422)
+
+
+def test_overview_window():
+    u = User("Owner")
+    for n in range(25):
+        u.call("POST", "expenses", dict(bill(u, n + 1), category="Travel"), 201)
+    data = u.call("GET", "analytics/overview")
+    assert (
+        data["total"] == 325
+        and len(data["expenses"]) == 20
+        and data["history_count"] == 25
+    )
+    assert data["revision"] == u.call("GET", "revision")["revision"]
+    assert len(u.call("GET", "expenses")) == 25
+
+
+def test_recovery_expiration(monkeypatch):
+    u = User("Owner")
+    v = User("Member", u.code)
+    code = u.call("POST", "members/" + v.id + "/recover")["activation"]
+    future = time.time() + 901
+    monkeypatch.setattr(time, "time", lambda: future)
+    User("Member", code, 403)
+
+
+def test_balance_plan_randomized():
+    import random
+
+    rng = random.Random(810)
+    for n in [2, 3, 4, 8, 10, 16, 17, 45, 101]:
+        amounts = [rng.randint(-200, 200) for _ in range(n - 1)]
+        amounts.append(-sum(amounts))
+        plan = a.suggestions({i: dict(net=x) for i, x in enumerate(amounts)})
+        for t in plan:
+            debit, credit, value = (
+                t["from_member_id"],
+                t["to_member_id"],
+                t["amount_paise"],
+            )
+            assert 0 < value <= min(-amounts[debit], amounts[credit])
+            amounts[debit] += value
+            amounts[credit] -= value
+        assert not any(amounts)
+
+
+def test_recovery_from_failed_verification(monkeypatch):
+    u = User("Owner")
+    data = a.store.load()
+    a.until = 0
+
+    def bad():
+        return dict(data, EXPENSES=[{"expense_id": "broken"}])
+
+    monkeypatch.setattr(a.store, "load", bad)
+    u.call("GET", "balances", status=503)
+    assert a.cache is None
+
+
+def test_no_shared_code_for_recovery():
+    u = User("Owner")
+    key = ec.generate_private_key(ec.SECP256R1())
+    payload = dict(
+        name="New",
+        code=u.code,
+        key=base64.b64encode(
+            key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        ).decode(),
+    )
+    u.call("POST", "device/recover", payload, 403)
+    assert len(u.call("GET", "members")) == 1
+
+
+def test_restore_refuses_nonempty_target(tmp_path):
+    import subprocess
+    import sys
+
+    u = User("Sam")
+    u.call("POST", "expenses", bill(u, 120000), 201)
+    from backup import snapshot
+
+    snapshot(a.store.load(), tmp_path / "source")
+    target = tmp_path / "restored.json"
+    archive = next((tmp_path / "source").glob("*.enc"))
+
+    def restore():
+        return subprocess.run(
+            [
+                sys.executable,
+                str(a.__file__).replace("main.py", "backup.py"),
+                str(archive),
+                "--restore-empty",
+            ],
+            env={**os.environ, "LOCAL_FILE": str(target)},
+            capture_output=True,
+        )
+
+    assert restore().returncode == 0
+    assert a.Local(target).load()["EXPENSES"][0]["amount_paise"] == 120000
+    assert restore().returncode != 0

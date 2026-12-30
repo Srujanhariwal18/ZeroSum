@@ -1,26 +1,25 @@
-import base64
-import copy
 import hmac
+import json
 import os
 import secrets
 import threading
 import time
 import unicodedata
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric import ec, utils
-from cryptography.hazmat.primitives.hashes import SHA256
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from storage import FIELDS, Local, Sheets, unavailable
+from finance import history, ledger, overview, revision, split, suggestions
+from identity import auth, check, digest, find, public, secret, session, setting
+from integrity import audit_change, validate
+from storage import Local, Sheets
 
 app = FastAPI(
     title="Friends Expense Tracker",
@@ -32,7 +31,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
     allow_headers=["*"],
 )
-secret = os.environ["APP_SECRET"].encode()
+
 setup = os.environ["SETUP_KEY"]
 if len(secret) < 32 or len(setup) < 16:
     raise RuntimeError("Set strong APP_SECRET and SETUP_KEY")
@@ -41,19 +40,11 @@ lock = threading.Lock()
 cache = None
 until = 0
 limits = Counter()
+reports = {}
 
 
 def uid():
     return str(uuid4())
-
-
-def digest(s):
-    return hmac.new(secret, s.encode(), "sha256").hexdigest()
-
-
-def check(ok, msg="Forbidden", status=403):
-    if not ok:
-        raise HTTPException(status, msg)
 
 
 @app.exception_handler(RequestValidationError)
@@ -74,6 +65,7 @@ async def prepare(r: Request, next):
         sensitive = r.url.path in (
             "/api/group/create",
             "/api/group/join",
+            "/api/device/recover",
             "/api/unlock",
         )
         k = (r.client.host if r.client else "-", sensitive)
@@ -95,77 +87,6 @@ async def prepare(r: Request, next):
     return res
 
 
-def setting(d, key, value=None):
-    for row in d["SETTINGS"]:
-        if row["setting_key"] == key:
-            if value is not None:
-                row["setting_value"] = value
-            return row["setting_value"]
-    if value is not None:
-        d["SETTINGS"].append(dict(setting_key=key, setting_value=value))
-    return value
-
-
-def find(d, table, id):
-    for row in d[table]:
-        if row[FIELDS[table][0]] == id:
-            return row
-    raise HTTPException(404, "Record not found")
-
-
-def public(key):
-    try:
-        return ec.EllipticCurvePublicKey.from_encoded_point(
-            ec.SECP256R1(), base64.b64decode(key, validate=True)
-        )
-    except ValueError:
-        raise HTTPException(422, "Invalid device key")
-
-
-def auth(r, d, op):
-    h = r.headers
-    id = h.get("x-member", "")
-    device = setting(d, "device:" + id)
-    check(device, "Activate this device first", 401)
-    m = find(d, "MEMBERS", id)
-    check(m["status"] == "active", "Member inactive", 401)
-    ts = h.get("x-time", "")
-    try:
-        assert_time = abs(time.time() - int(ts)) < 300
-        sig = base64.b64decode(h.get("x-signature", ""), validate=True)
-        if not assert_time or len(sig) != 64:
-            raise ValueError()
-        msg = "\n".join([id, ts, op, r.method, r.url.path, r.state.body])
-        public(device).verify(
-            utils.encode_dss_signature(
-                int.from_bytes(sig[:32]), int.from_bytes(sig[32:])
-            ),
-            msg.encode(),
-            ec.ECDSA(SHA256()),
-        )
-    except (ValueError, InvalidSignature):
-        raise HTTPException(401, "Device signature invalid or expired")
-    if r.url.path != "/api/unlock":
-        token = h.get("x-session", "")
-        expiry, _, mac = token.partition(".")
-        check(
-            expiry.isascii()
-            and expiry.isdigit()
-            and len(expiry) <= 12
-            and int(expiry) > time.time()
-            and mac.isascii()
-            and hmac.compare_digest(mac, digest(id + device + expiry)),
-            "Unlock this device",
-            401,
-        )
-    return m
-
-
-def session(id, key):
-    exp = str(int(time.time()) + 43200)
-    return dict(member_id=id, session=exp + "." + digest(id + key + exp))
-
-
 def run(r, fn, table="", guest=False):
     global cache, until
     write = bool(table)
@@ -176,9 +97,16 @@ def run(r, fn, table="", guest=False):
         except ValueError:
             raise HTTPException(422, "UUID Idempotency-Key required")
     with lock:
-        if cache is None or time.monotonic() >= until:
-            cache = store.load()
-            validate(cache)
+        if (
+            cache is None
+            or time.monotonic() >= until
+            or (write and isinstance(store, Sheets))
+        ):
+            if cache is None or not isinstance(store, Sheets) or store.changed():
+                cache = None
+                loaded = store.load()
+                validate(loaded)
+                cache = loaded
             until = time.monotonic() + 10
         m = None if guest else auth(r, cache, op)
         if not write:
@@ -188,9 +116,16 @@ def run(r, fn, table="", guest=False):
         )
         for log in reversed(cache["ACTIVITY_LOGS"]):
             if log["log_id"] == op:
-                check(log["details"] == fingerprint, "Operation ID reused", 409)
+                check(
+                    log["details"].split("|", 1)[0] == fingerprint,
+                    "Operation ID reused",
+                    409,
+                )
                 return {"id": log["entity_id"], "duplicate": True}
-        d = copy.deepcopy(cache)
+        d = {
+            k: [row.copy() for row in rows] if k != "ACTIVITY_LOGS" else rows.copy()
+            for k, rows in cache.items()
+        }
         now = datetime.now(timezone.utc).isoformat()
         result = fn(d, m, now)
         d["ACTIVITY_LOGS"].append(
@@ -200,51 +135,18 @@ def run(r, fn, table="", guest=False):
                 action=r.method + " " + r.url.path,
                 entity_type=table,
                 entity_id=result["id"],
-                details=fingerprint,
+                details=fingerprint + "|" + audit_change(cache, d, table, result),
                 created_at=now,
             )
         )
         validate(d)
         until = 0
-        store.commit(cache, d)
+        old, cache = cache, None
+        store.commit(old, d)
+        reports.clear()
         cache = d
         until = time.monotonic() + 10
         return result
-
-
-def validate(d):
-    for table, rows in d.items():
-        ids = [x[FIELDS[table][0]] for x in rows]
-        if len(ids) != len(set(ids)):
-            unavailable()
-        for row in rows:
-            if set(row) != set(FIELDS[table]):
-                unavailable()
-            for col, value in row.items():
-                if col.endswith("_paise") and (
-                    type(value) != int or value < (0 if table == "PARTICIPANTS" else 1)
-                ):
-                    unavailable()
-    members = {x["member_id"] for x in d["MEMBERS"]}
-    expenses = {x["expense_id"] for x in d["EXPENSES"]}
-    pairs = set()
-    for p in d["PARTICIPANTS"]:
-        pair = (p["expense_id"], p["member_id"])
-        if pair in pairs or pair[0] not in expenses or pair[1] not in members:
-            unavailable()
-        pairs.add(pair)
-    for s in d["SETTLEMENTS"]:
-        if (
-            s["status"] not in ("confirmed", "pending", "cancelled")
-            or s["from_member_id"] == s["to_member_id"]
-            or not {s["from_member_id"], s["to_member_id"]} <= members
-        ):
-            unavailable()
-    for e in d["EXPENSES"]:
-        if e["status"] not in ("active", "deleted"):
-            unavailable()
-    if d["EXPENSES"] or d["SETTLEMENTS"]:
-        ledger(d)
 
 
 class Input(BaseModel):
@@ -304,7 +206,7 @@ def invite(d):
     return code
 
 
-def register(r, b, first):
+def register(r, b, first, recovery_only=False):
     def action(d, m, t):
         public(b.key)
         check(
@@ -318,11 +220,18 @@ def register(r, b, first):
                 "Invalid setup key or already configured",
             )
             id = add(d, b.name, t, True)
-        elif hmac.compare_digest(setting(d, "invite") or "", digest(b.code)):
+        elif not recovery_only and hmac.compare_digest(
+            setting(d, "invite") or "", digest(b.code)
+        ):
             id = add(d, b.name, t)
         else:
             id = setting(d, "claim:" + digest(b.code))
-            check(id, "Invalid invitation")
+            check(
+                id, "Invalid recovery code" if recovery_only else "Invalid invitation"
+            )
+            expiry = setting(d, "expiry:" + digest(b.code))
+            check(not recovery_only or expiry, "Use a device reset code")
+            check(not expiry or int(expiry) > time.time(), "Activation code expired")
             person = find(d, "MEMBERS", id)
             check(
                 person["member_name"] == b.name and person["status"] == "active",
@@ -348,6 +257,11 @@ def create(r: Request, b: Register):
 @app.post("/api/group/join", status_code=201)
 def join(r: Request, b: Register):
     return register(r, b, False)
+
+
+@app.post("/api/device/recover", status_code=201)
+def restore_device(r: Request, b: Register):
+    return register(r, b, False, True)
 
 
 @app.post("/api/unlock")
@@ -422,25 +336,55 @@ class Money(Input):
     notes: str = Field(default="", max_length=500)
 
 
+class Version(Input):
+    version: str
+    reason: str = Field(default="", max_length=300)
+
+
+def check_version(e, version):
+    check(
+        version == e["updated_at"],
+        "This expense changed. Refresh and reopen it before saving.",
+        409,
+    )
+
+
 class Expense(Money):
+    version: str | None = None
     description: str = Field(min_length=1, max_length=120)
     paid_by_member_id: UUID
     expense_date: date
     participants: list[UUID]
     category: Literal[
-        "Tea", "Coffee", "Snacks", "Breakfast", "Lunch", "Dinner", "Other"
+        "Other",
+        "Groceries",
+        "Rent",
+        "Utilities",
+        "Travel",
+        "Transport",
+        "Shopping",
+        "Dining",
+        "Entertainment",
+        "Health",
+        "Education",
+        "Subscriptions",
+        "Gifts",
+        "Household",
+        "Tea",
+        "Coffee",
+        "Snacks",
+        "Breakfast",
+        "Lunch",
+        "Dinner",
     ] = "Other"
-
-
-def split(amount, payer, chosen):
-    ids = list(dict.fromkeys([payer, *chosen]))
-    q, r = divmod(amount, len(ids))
-    return {id: q + (i < r) for i, id in enumerate(ids)}
+    custom_shares: dict[UUID, StrictInt] | None = None
 
 
 def save(r, b, id=None):
     def action(d, m, t):
         data = b.model_dump(mode="json")
+        version = data.pop("version")
+        custom = data.pop("custom_shares")
         shares = split(
             b.amount_paise, data["paid_by_member_id"], data.pop("participants")
         )
@@ -450,9 +394,25 @@ def save(r, b, id=None):
             "Select active members only",
             422,
         )
+        if custom is not None:
+            check(
+                custom.keys() == shares.keys()
+                and all(x >= 0 for x in custom.values())
+                and sum(custom.values()) == b.amount_paise,
+                "Exact shares must cover every participant and total the bill",
+                422,
+            )
+            shares = {k: custom[k] for k in shares}
         if id:
             e = editable(d, m, id)
-            d["PARTICIPANTS"] = [p for p in d["PARTICIPANTS"] if p["expense_id"] != id]
+            check_version(e, version)
+            check(e["status"] != "disputed", "Resolve the dispute first", 409)
+            # Fill holes from the tail instead of shifting all subsequent rows.
+            parts = d["PARTICIPANTS"]
+            positions = [i for i, p in enumerate(parts) if p["expense_id"] == id]
+            for index in reversed(positions[len(shares) :]):
+                parts[index] = parts[-1]
+                parts.pop()
         else:
             e = dict(
                 expense_id=uid(),
@@ -461,17 +421,23 @@ def save(r, b, id=None):
                 status="active",
             )
             d["EXPENSES"].append(e)
+            positions = []
         e.update(**data, updated_at=t)
+        e["status"] = (
+            "active" if m["member_id"] == e["paid_by_member_id"] else "pending"
+        )
+        positions = iter(positions)
         for member, amount in shares.items():
-            d["PARTICIPANTS"].append(
+            index = next(positions, len(d["PARTICIPANTS"]))
+            d["PARTICIPANTS"][index : index + 1] = [
                 dict(
                     participant_id=uid(),
                     expense_id=e["expense_id"],
                     member_id=member,
                     share_amount_paise=amount,
                 )
-            )
-        return dict(id=e["expense_id"], shares=shares)
+            ]
+        return dict(id=e["expense_id"], shares=shares, version=t, status=e["status"])
 
     return run(r, action, "EXPENSES")
 
@@ -479,7 +445,7 @@ def save(r, b, id=None):
 def editable(d, m, id):
     e = find(d, "EXPENSES", id)
     check(e["created_by"] == m["member_id"] or m["role"] == "admin")
-    check(e["status"] == "active", "Already deleted", 409)
+    check(e["status"] != "deleted", "Already deleted", 409)
     return e
 
 
@@ -494,19 +460,14 @@ def edit(r: Request, expense_id: str, b: Expense):
 
 
 @app.delete("/api/expenses/{expense_id}")
-def delete(r: Request, expense_id: str):
+def delete(r: Request, expense_id: str, b: Version):
     def action(d, m, t):
-        editable(d, m, expense_id).update(status="deleted", updated_at=t)
+        e = editable(d, m, expense_id)
+        check_version(e, b.version)
+        e.update(status="deleted", updated_at=t)
         return dict(id=expense_id)
 
     return run(r, action, "EXPENSES")
-
-
-def history(d):
-    parts = defaultdict(dict)
-    for p in d["PARTICIPANTS"]:
-        parts[p["expense_id"]][p["member_id"]] = p["share_amount_paise"]
-    return [dict(e, shares=parts[e["expense_id"]]) for e in reversed(d["EXPENSES"])]
 
 
 @app.get("/api/expenses")
@@ -517,36 +478,14 @@ def expenses(r: Request):
 @app.get("/api/expenses/{expense_id}")
 def detail(r: Request, expense_id: str):
     def action(d, m):
-        find(d, "EXPENSES", expense_id)
+        check(
+            find(d, "EXPENSES", expense_id)["status"] != "deleted",
+            "Expense not found",
+            404,
+        )
         return next(e for e in history(d) if e["expense_id"] == expense_id)
 
     return run(r, action)
-
-
-def ledger(d):
-    result = {
-        x["member_id"]: dict(**x, paid=0, share=0, sent=0, received=0, visits=0)
-        for x in d["MEMBERS"]
-    }
-    for e in history(d):
-        payer = e["paid_by_member_id"]
-        if payer not in e["shares"] or sum(e["shares"].values()) != e["amount_paise"]:
-            unavailable()
-        if e["status"] == "deleted":
-            continue
-        result[payer]["paid"] += e["amount_paise"]
-        for id, amount in e["shares"].items():
-            result[id]["share"] += amount
-            result[id]["visits"] += 1
-    for s in d["SETTLEMENTS"]:
-        if s["status"] == "confirmed":
-            result[s["from_member_id"]]["sent"] += s["amount_paise"]
-            result[s["to_member_id"]]["received"] += s["amount_paise"]
-    for x in result.values():
-        x["net"] = x["paid"] - x["share"] + x["sent"] - x["received"]
-    if sum(x["net"] for x in result.values()):
-        unavailable()
-    return result
 
 
 @app.get("/api/balances")
@@ -562,26 +501,6 @@ def balance(r: Request, member_id: str):
         return ledger(d)[member_id]
 
     return run(r, action)
-
-
-def suggestions(rows):
-    import heapq
-
-    debt = [(v["net"], k) for k, v in rows.items() if v["net"] < 0]
-    credit = [(-v["net"], k) for k, v in rows.items() if v["net"] > 0]
-    for q in (debt, credit):
-        heapq.heapify(q)
-    result = []
-    while debt:
-        a, x = heapq.heappop(debt)
-        b, y = heapq.heappop(credit)
-        n = min(-a, -b)
-        result.append(dict(from_member_id=x, to_member_id=y, amount_paise=n))
-        if a + n:
-            heapq.heappush(debt, (a + n, x))
-        if b + n:
-            heapq.heappush(credit, (b + n, y))
-    return result
 
 
 class Payment(Money):
@@ -670,36 +589,16 @@ def cancel(r: Request, settlement_id: str):
     return transition(r, settlement_id, False)
 
 
-def overview(d, m):
-    rows = ledger(d)
-    periods = {k: Counter() for k in ["daily", "weekly", "monthly", "category"]}
-    count = 0
-    for e in d["EXPENSES"]:
-        if e["status"] != "active":
-            continue
-        count += 1
-        day = e["expense_date"]
-        for k, label in zip(
-            periods,
-            [day, date.fromisoformat(day).strftime("%G-W%V"), day[:7], e["category"]],
-        ):
-            periods[k][label] += e["amount_paise"]
-    return dict(
-        me=m["member_id"],
-        members=list(rows.values()),
-        expenses=history(d),
-        settlements=d["SETTLEMENTS"][::-1],
-        suggestions=suggestions(rows),
-        total=sum(periods["daily"].values()),
-        outstanding=sum(max(0, x["net"]) for x in rows.values()),
-        visits=count,
-        **periods,
-    )
-
-
 @app.get("/api/analytics/overview")
 def dashboard(r: Request):
-    return run(r, overview)
+    def get(d, m):
+        key = revision(d)
+        if key not in reports:
+            reports.clear()
+            reports[key] = overview(d, m)
+        return dict(reports[key], me=m["member_id"])
+
+    return run(r, get)
 
 
 @app.get("/api/analytics/monthly")
@@ -710,3 +609,114 @@ def monthly(r: Request):
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/revision")
+def current(r: Request):
+    return run(r, lambda d, m: dict(revision=revision(d)))
+
+
+@app.get("/api/audit")
+def audit(r: Request, offset: int = 0):
+    def action(d, m):
+        admin(m)
+        return [
+            dict(
+                log,
+                details=json.loads(log["details"].split("|", 1)[1])
+                if "|" in log["details"]
+                else {},
+            )
+            for log in d["ACTIVITY_LOGS"][::-1][max(offset, 0) : max(offset, 0) + 30]
+        ]
+
+    return run(r, action)
+
+
+@app.get("/api/expenses/{expense_id}/activity")
+def activity(r: Request, expense_id: str):
+    def action(d, m):
+        check(
+            find(d, "EXPENSES", expense_id)["status"] != "deleted",
+            "Expense not found",
+            404,
+        )
+        return [
+            dict(
+                log,
+                details=json.loads(log["details"].split("|", 1)[1])
+                if "|" in log["details"]
+                else {},
+            )
+            for log in reversed(d["ACTIVITY_LOGS"])
+            if log["entity_id"] == expense_id
+        ]
+
+    return run(r, action)
+
+
+@app.patch("/api/expenses/{expense_id}/{decision}")
+def review(
+    r: Request,
+    expense_id: str,
+    decision: Literal["approve", "dispute", "resolve", "reject"],
+    b: Version,
+):
+    def action(d, m, t):
+        e = find(d, "EXPENSES", expense_id)
+        check(e["status"] != "deleted", "Expense not found", 404)
+        check_version(e, b.version)
+        if decision == "approve":
+            check(
+                m["member_id"] == e["paid_by_member_id"], "Only the payer can approve"
+            )
+            check(e["status"] == "pending", "Approval no longer required", 409)
+            status = "active"
+        elif decision == "dispute":
+            check(
+                m["role"] == "admin"
+                or any(
+                    p["member_id"] == m["member_id"] and p["expense_id"] == expense_id
+                    for p in d["PARTICIPANTS"]
+                )
+            )
+            check(
+                e["status"] in ("pending", "active") and b.reason,
+                "Enter a reason for this dispute",
+                422,
+            )
+            status = "disputed"
+        else:
+            admin(m)
+            check(e["status"] == "disputed" and b.reason, "Provide a resolution", 422)
+            status = "deleted" if decision == "reject" else "pending"
+        e.update(status=status, updated_at=t)
+        return dict(id=expense_id, reason=b.reason)
+
+    return run(r, action, "EXPENSES")
+
+
+@app.post("/api/members/{member_id}/recover")
+def recovery(r: Request, member_id: str):
+    def action(d, m, t):
+        admin(m)
+        person = find(d, "MEMBERS", member_id)
+        check(
+            person["role"] != "admin" and person["status"] == "active",
+            "Use offline recovery for the owner",
+            409,
+        )
+        for row in d["SETTINGS"]:
+            if (
+                row["setting_key"].startswith("claim:")
+                and row["setting_value"] == member_id
+            ):
+                row["setting_value"] = ""
+        setting(d, "device:" + member_id, "")
+        setting(d, "pin:" + member_id, "")
+        code = secrets.token_urlsafe(24)
+        setting(d, "claim:" + digest(code), member_id)
+        setting(d, "expiry:" + digest(code), str(int(time.time()) + 900))
+        return dict(id=member_id, activation=code)
+
+    return run(r, action, "MEMBERS")

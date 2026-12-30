@@ -23,18 +23,19 @@ def main():
                 },
                 out,
             )
+    port = int(os.getenv("ZEROSUM_PORT", "8000"))
     os.environ.update(
         json.loads(config.read_text()),
         LOCAL_FILE=str(directory / "ledger.json"),
-        FRONTEND_ORIGIN="http://localhost:8000",
+        FRONTEND_ORIGIN=f"http://localhost:{port}",
     )
     from main import app
 
     app.mount("/", StaticFiles(directory=root / "frontend" / "dist", html=True))
-    print("Open http://localhost:8000 in your browser.")
+    print(f"Open http://localhost:{port} in your browser.")
     if not (directory / "ledger.json").exists():
         print("First group setup key:", os.environ["SETUP_KEY"])
-    uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
+    uvicorn.run(app, host="127.0.0.1", port=port, access_log=False)
 
 
 if __name__ == "__main__":

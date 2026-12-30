@@ -31,51 +31,105 @@ def main():
             LOCAL_FILE=str(Path(tmp) / "test.json"),
             SETUP_KEY=setup,
             APP_SECRET=secrets.token_urlsafe(40),
-            FRONTEND_ORIGIN="http://localhost:5173",
+            FRONTEND_ORIGIN="http://localhost:18721",
         )
+        os.environ["BACKUP_DIR"] = str(Path(tmp) / "backups")
+        if os.getenv("ZEROSUM_STAGING_SHEET"):
+            target = os.environ["ZEROSUM_STAGING_SHEET"]
+            if target == os.getenv("SHEET_ID"):
+                raise RuntimeError("Use a different blank staging spreadsheet")
+            os.environ["SHEET_ID"] = target
+            del os.environ["LOCAL_FILE"]
+            from urllib.parse import quote
+
+            from storage import FIELDS, Sheets
+
+            test_store = Sheets()
+            sheets = test_store.call(params={"fields": "sheets(properties(title))"})[
+                "sheets"
+            ]
+            if len(sheets) != 1 or sheets[0]["properties"]["title"] in FIELDS:
+                raise RuntimeError("Staging requires a new unused workbook")
+            title = sheets[0]["properties"]["title"].replace("'", "''")
+            if test_store.call("/values/" + quote("'" + title + "'", safe="")).get(
+                "values"
+            ):
+                raise RuntimeError("Staging sheet must be blank")
+            expect.set_options(timeout=30000)
         import main as api
 
-        servers = [
-            launch(api.app, 8000),
-            launch(StaticFiles(directory="../frontend/dist", html=True), 5173),
-        ]
+        api.app.mount("/", StaticFiles(directory="../frontend/dist", html=True))
+        servers = [launch(api.app, 18721)]
         browser = p.chromium.launch(
             channel=os.getenv("TEST_BROWSER", "chrome"), headless=True
         )
 
         def click(page, name):
-            page.get_by_role("button", name=name, exact=True).first.click(timeout=5000)
+            page.get_by_role("button", name=name, exact=True).first.click(
+                timeout=30000 if os.getenv("ZEROSUM_STAGING_SHEET") else 6000
+            )
 
         errors = []
 
+        def shot(page, name):
+            if os.getenv("SHOTS"):
+                page.evaluate("document.fonts.ready")
+                page.evaluate(
+                    "Promise.all(document.getAnimations().map(a=>a.finished))"
+                )
+                page.screenshot(path=os.path.join(os.environ["SHOTS"], name + ".png"))
+
         def start(name, code=None):
             page = browser.new_page(viewport={"width": 375, "height": 810})
+            page.set_default_timeout(
+                30000 if os.getenv("ZEROSUM_STAGING_SHEET") else 6000
+            )
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.goto("http://localhost:5173")
+            page.goto("http://localhost:18721")
+            expect(page.get_by_text("Join group")).to_have_count(0)
             if not code:
-                click(page, "Create the first group")
+                page.set_viewport_size({"width": 1280, "height": 820})
+                shot(page, "login")
+                page.set_viewport_size({"width": 375, "height": 810})
+                click(page, "Owner setup")
+            else:
+                click(page, "Recover access")
             page.get_by_label("Your name").fill(name)
-            page.get_by_label(
-                "Invitation or personal activation code" if code else "Owner setup key"
-            ).fill(code or setup)
+            page.get_by_label("Recovery code" if code else "Owner setup key").fill(
+                code or setup
+            )
             page.get_by_label("Optional PIN").fill("123456")
-            click(page, "Join group" if code else "Create group")
+            click(page, "Restore device" if code else "Create group")
             expect(page.get_by_text("Group spending")).to_be_visible()
             return page
 
         a = start("Ann")
-        code = a.locator("aside").inner_text().split("•")[1].split()[0]
+        click(a, "Friends")
+        a.get_by_label("Friend’s name").fill("Bob")
+        click(a, "Add member")
+        expect(a.get_by_text("Bob · active")).to_be_visible()
+        a.get_by_text("Manage member").last.click()
+        a.once("dialog", lambda dialog: dialog.accept())
+        click(a, "Replace device")
+        code = a.locator("aside code").inner_text()
+        click(a, "Dismiss")
+        click(a, "Home")
         b = start("Bob", code)
-        click(a, "Refresh")
-        expect(a.get_by_text("Bob", exact=False)).to_be_visible()
+        expect(a.get_by_text("Bob", exact=True)).to_be_visible(timeout=18000)
         click(a, "Add expense")
-        a.get_by_label("Description").fill("Chai")
+        a.get_by_label("Description").fill("Weekly groceries")
+        a.get_by_role("combobox", name="Category").select_option(label="Groceries")
         a.get_by_label("Amount").fill("100.01")
         expect(a.get_by_text("₹50.01")).to_be_visible()
         click(a, "Save expense")
-        expect(a.get_by_text("Ann, you get back ₹50.00")).to_be_visible()
-        click(b, "Refresh")
-        expect(b.get_by_text("Bob, you owe ₹50.00")).to_be_visible()
+        expect(a.get_by_text("You get back")).to_be_visible()
+        expect(a.locator(".hero h2")).to_have_text("₹50.00")
+        a.locator(".toast").wait_for(state="hidden")
+        shot(a, "mobile")
+        a.set_viewport_size({"width": 1320, "height": 920})
+        shot(a, "dashboard")
+        a.set_viewport_size({"width": 375, "height": 810})
+        expect(b.get_by_text("You owe")).to_be_visible(timeout=18000)
         click(b, "Settle")
         click(b, "Use amount")
         click(b, "Save repayment")
@@ -90,7 +144,55 @@ def main():
         click(a, "Lock")
         a.get_by_label("PIN", exact=True).fill("123456")
         click(a, "Unlock")
-        expect(a.get_by_text("Ann, you’re settled")).to_be_visible()
+        expect(a.get_by_text("Your balance")).to_be_visible()
+        click(a, "Add expense")
+        a.get_by_label("Description").fill("Shared taxi")
+        a.get_by_role("combobox", name="Category").select_option(label="Travel")
+        a.get_by_label("Amount").fill("500")
+        a.get_by_role("combobox", name="Paid by").select_option(label="Bob")
+        click(a, "Exact amounts")
+        a.get_by_label("Ann (₹)", exact=True).fill("200")
+        a.get_by_label("Bob (₹)", exact=True).fill("300")
+        click(a, "Save expense")
+        expect(a.get_by_text("Shared taxi")).to_be_visible()
+        click(b, "Home")
+        click(b, "Refresh")
+        b.get_by_text("Shared taxi").click()
+        click(b, "Approve bill")
+        expect(b.locator(".hero h2")).to_have_text("₹200.00")
+        click(a, "Refresh")
+        expect(a.locator(".hero h2")).to_have_text("₹200.00")
+        a.get_by_text("Shared taxi").click()
+        click(a, "Edit")
+        a.get_by_label("Notes (optional)").fill("Stale draft")
+        b.get_by_text("Shared taxi").click()
+        b.once("dialog", lambda dialog: dialog.accept("Incorrect fare"))
+        click(b, "Dispute")
+        expect(b.locator(".hero h2")).to_have_text("₹0.00")
+        click(a, "Refresh")
+        expect(a.get_by_label("Notes (optional)")).to_have_value("Stale draft")
+        click(a, "Save expense")
+        expect(a.get_by_role("alert")).to_contain_text("expense changed")
+        click(a, "Home")
+        a.get_by_text("Shared taxi").click()
+        a.once("dialog", lambda dialog: dialog.accept("Remove duplicate"))
+        click(a, "Reject bill")
+        expect(a.get_by_text("Shared taxi")).to_have_count(0)
+        click(a, "History")
+        with a.expect_download() as event:
+            click(a, "Export filtered CSV")
+        assert "Weekly groceries" in event.value.path().read_text(encoding="utf8")
+        click(a, "Friends")
+        a.get_by_text("Admin activity log").click()
+        expect(a.locator(".audit article").first).to_be_visible()
+        a.get_by_text("Manage member").last.click()
+        a.once("dialog", lambda dialog: dialog.accept())
+        click(a, "Replace device")
+        replacement = a.locator("aside code").inner_text()
+        c = start("Bob", replacement)
+        expect(c.get_by_text("Bob (you)")).to_be_visible()
+        click(b, "Refresh")
+        expect(b.get_by_text("Unlock this device")).to_be_visible()
         assert not errors, errors
         browser.close()
         for server in servers:
