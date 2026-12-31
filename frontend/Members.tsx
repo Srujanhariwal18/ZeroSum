@@ -1,3 +1,4 @@
+import { Avatar } from "./Dashboard";
 import { useState } from "react";
 import { api, money } from "./api";
 import { Field, Form, type Props } from "./controls";
@@ -9,7 +10,7 @@ export function Members({ d, save }: Props) {
     <>
       {admin && (
         <section>
-          <h2>Group access</h2>
+          <h2>Add a friend</h2>
           {d.requests.length > 0 && (
             <div className="queue">
               <p>
@@ -54,6 +55,19 @@ export function Members({ d, save }: Props) {
               ))}
             </div>
           )}
+          <Form title="Add member" submit={(b) => save("members", "POST", b)}>
+            <Field
+              label="Friend’s name"
+              name="name"
+              placeholder="Enter a name"
+              required
+              maxLength={70}
+            />
+          </Form>
+          <small>
+            Include them in bills right away. For access on their own device,
+            share your group code privately and approve their request.
+          </small>
           <div className="buttons">
             <button
               onClick={async () => {
@@ -76,21 +90,6 @@ export function Members({ d, save }: Props) {
             >
               {invite ? "Hide code" : "Show group code"}
             </button>
-            <button
-              onClick={() => {
-                if (
-                  confirm(
-                    "Replace the code and decline all pending requests? Current members keep access.",
-                  )
-                ) {
-                  setInvite("");
-                  setError("");
-                  save("group/invite", "POST");
-                }
-              }}
-            >
-              New group code
-            </button>
           </div>
           {invite && (
             <div className="row">
@@ -110,31 +109,53 @@ export function Members({ d, save }: Props) {
             </div>
           )}
           {error && <p role="status">{error}</p>}
-          <small>Share the code privately. You approve each request.</small>
+          <details className="extra">
+            <summary>Change group code</summary>
+            <button
+              onClick={() => {
+                if (
+                  confirm(
+                    "Replace the code and decline all pending requests? Current members keep access.",
+                  )
+                ) {
+                  setInvite("");
+                  setError("");
+                  save("group/invite", "POST");
+                }
+              }}
+            >
+              New group code
+            </button>
+          </details>
           <Audit d={d} />
-          <Form title="Add member" submit={(b) => save("members", "POST", b)}>
-            <Field label="Friend’s name" name="name" required maxLength={70} />
-          </Form>
-          <small>
-            Add a name to include this friend in shared expenses. This does not
-            grant device access.
-          </small>
         </section>
       )}
       {d.members.map((x) => (
         <section key={x.member_id}>
           <div className="row">
-            <h3>
-              {x.member_name} · {x.status}
-            </h3>
-            <strong>{money(x.net)}</strong>
+            <div className="person">
+              <Avatar name={x.member_name} />
+              <strong>
+                {x.member_name}
+                {x.status !== "active" ? " · inactive" : ""}
+              </strong>
+            </div>
+            <strong className={x.net < 0 ? "debit" : "credit"}>
+              {x.net
+                ? (x.net < 0 ? "Owes " : "Gets back ") + money(Math.abs(x.net))
+                : "Settled"}
+            </strong>
           </div>
-          <p>
-            Paid {money(x.paid)} · Share {money(x.share)} · {x.visits} expenses
-          </p>
-          <p>
-            Sent {money(x.sent)} · Received {money(x.received)}
-          </p>
+          <details className="extra">
+            <summary>Balance details</summary>
+            <p>
+              Paid {money(x.paid)} · Share {money(x.share)} · {x.visits}{" "}
+              expenses
+            </p>
+            <p>
+              Sent {money(x.sent)} · Received {money(x.received)}
+            </p>
+          </details>
           {(admin || x.member_id === d.me) && (
             <details>
               <summary>Manage member</summary>

@@ -26,9 +26,9 @@ import "@fontsource-variable/dm-sans/index.css";
 import "@fontsource-variable/manrope/index.css";
 import "./style.css";
 const pages = [
-  ["Home", "Overview", LayoutDashboard],
+  ["Home", "Home", LayoutDashboard],
   ["History", "Expenses", ReceiptText],
-  ["Settle", "Payments", ArrowLeftRight],
+  ["Settle", "Settle up", ArrowLeftRight],
   ["Friends", "Friends", Users],
   ["Reports", "Reports", ChartPie],
 ] as const;
@@ -122,7 +122,9 @@ function App() {
           result.duplicate
             ? "Already recorded"
             : result.status === "pending"
-              ? "Sent for payer approval"
+              ? path === "settlements"
+                ? "Payment awaiting confirmation"
+                : "Sent for payer approval"
               : path === "unlock" || path === "device/recover"
                 ? "Welcome to ZeroSum"
                 : "Changes saved",
@@ -230,9 +232,9 @@ function App() {
           <Brand />
           <div>
             <h1>
-              Shared costs.
+              Split the bill.
               <br />
-              <em>Clear balances.</em>
+              <em>Stay friends.</em>
             </h1>
             <p>
               Split rent, plan a trip or share everyday costs. See who paid and
@@ -337,9 +339,7 @@ function App() {
         <div className="heading">
           <div>
             <small>
-              {page === "Home"
-                ? "Group overview"
-                : "ZeroSum / " + me.member_name}
+              {page === "Home" ? "Your group" : "ZeroSum / " + me.member_name}
             </small>
             <h1>
               {page === "Home"
@@ -371,7 +371,7 @@ function App() {
             {page === "History" && (
               <History {...props} edit={edit} home={false} />
             )}
-            {page === "Settle" && <Settle {...props} />}
+            {page === "Settle" && <Settle key={d.payment_count} {...props} />}
             {page === "Friends" && <Members {...props} />}
             {page === "Reports" && <Reports {...props} />}
           </div>

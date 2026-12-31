@@ -41,11 +41,13 @@ export function ExpenseForm({
   );
   const remaining =
     paise(amount) - Object.values(custom).reduce((a, b) => a + b, 0);
+  const shares = Object.fromEntries(
+    preview(paise(amount), selected).map((x) => [x.id, x.amount]),
+  );
   const invalid = selected.filter((id) => !active.some((x) => x[0] === id));
   const names = Object.fromEntries(people(d));
   return (
     <section className="editor">
-      <h2>Bill details</h2>
       <Form
         title="Save expense"
         submit={(fields) =>
@@ -65,13 +67,16 @@ export function ExpenseForm({
       >
         <Field
           label="Description"
+          placeholder="Groceries, rent, a trip…"
           name="description"
           maxLength={120}
           defaultValue={b?.description}
           required
         />
-        <div className="grid">
+        <div className="total">
           <Amount value={amount} change={setA} />
+        </div>
+        <div className="grid pair">
           <Select
             label="Category"
             name="category"
@@ -87,27 +92,25 @@ export function ExpenseForm({
               set([...new Set([...ids, e.target.value])]);
             }}
           />
-          <Field
-            label="Expense date"
-            type="date"
-            name="expense_date"
-            required
-            defaultValue={b?.expense_date || today()}
-          />
         </div>
         <fieldset>
           <legend>
             Split with {selected.length}{" "}
             {selected.length === 1 ? "person" : "people"}
           </legend>
-          <div className="row">
-            <button type="button" onClick={() => set(active.map((x) => x[0]))}>
-              All active
-            </button>
-            <button type="button" onClick={() => set([payer])}>
-              Payer only
-            </button>
-          </div>
+          {(active.length > 2 || invalid.length > 0) && (
+            <div className="row">
+              <button
+                type="button"
+                onClick={() => set(active.map((x) => x[0]))}
+              >
+                Everyone
+              </button>
+              <button type="button" onClick={() => set([payer])}>
+                Payer only
+              </button>
+            </div>
+          )}
           {active.map(([id, name]) => (
             <label key={id} className="check">
               <input
@@ -124,6 +127,9 @@ export function ExpenseForm({
               />
               {name}
               {id === payer ? " · payer" : ""}
+              {!exact && selected.includes(id) && paise(amount) > 0 && (
+                <strong>{money(shares[id])}</strong>
+              )}
             </label>
           ))}
           {invalid.length > 0 && (
@@ -135,7 +141,6 @@ export function ExpenseForm({
         </fieldset>
         <div>
           <div className="row">
-            <strong>Split preview</strong>
             <div>
               <button
                 type="button"
@@ -173,28 +178,31 @@ export function ExpenseForm({
                 {remaining < 0 ? "over total" : "remaining"}
               </p>
             </>
-          ) : (
-            <>
-              {preview(paise(amount), selected).map((x) => (
-                <div className="row" key={x.id}>
-                  {names[x.id]}
-                  <b>{money(x.amount)}</b>
-                </div>
-              ))}
-            </>
-          )}
+          ) : null}
         </div>
         {payer !== d.me && (
           <p className="hint">
             The payer will need to approve this bill before balances change.
           </p>
         )}
-        <Field
-          label="Notes (optional)"
-          name="notes"
-          defaultValue={b?.notes}
-          maxLength={500}
-        />
+        <details className="extra" open={!!b}>
+          <summary>Date &amp; notes</summary>
+          <div className="grid">
+            <Field
+              label="Expense date"
+              type="date"
+              name="expense_date"
+              required
+              defaultValue={b?.expense_date || today()}
+            />
+            <Field
+              label="Notes (optional)"
+              name="notes"
+              defaultValue={b?.notes}
+              maxLength={500}
+            />
+          </div>
+        </details>
       </Form>
     </section>
   );

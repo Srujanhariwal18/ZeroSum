@@ -30,55 +30,80 @@ export function History({
       <h2>{home ? "Recent expenses" : "Expense history"}</h2>
       {!home && (
         <>
-          <div className="grid">
-            <Select
-              label="Status"
-              options={[
-                ["all", "All bills"],
-                ["active", "Approved"],
-                ["pending", "Pending"],
-                ["disputed", "Disputed"],
-              ]}
-              onChange={(e) => filterBy(e.target.value)}
-            />
-            <Field
-              label="Search descriptions"
-              value={q}
-              onChange={(e) => Q(e.target.value)}
-            />
-            <Select
-              label="Participant"
-              options={[["", "Everyone"], ...people(d)]}
-              onChange={(e) => W(e.target.value)}
-            />
-            <Select
-              label="Category"
-              options={[
-                ["", "All categories"],
-                ...categories.map((c) => [c, c]),
-              ]}
-              onChange={(e) => C(e.target.value)}
-            />
-            <Select
-              label="View by"
-              options={[
-                ["date", "Day"],
-                ["month", "Month"],
-              ]}
-              onChange={(e) => {
-                M(e.target.value);
+          <Field
+            label="Find an expense"
+            placeholder="Search descriptions…"
+            value={q}
+            onChange={(e) => Q(e.target.value)}
+          />
+          <details className="extra">
+            <summary>
+              Filters{" "}
+              {filter !== "all" || who || category || when ? "· applied" : ""}
+            </summary>
+            <div className="grid">
+              <Select
+                label="Status"
+                options={[
+                  ["all", "All bills"],
+                  ["active", "Approved"],
+                  ["pending", "Pending"],
+                  ["disputed", "Disputed"],
+                ]}
+                value={filter}
+                onChange={(e) => filterBy(e.target.value)}
+              />
+              <Select
+                label="Participant"
+                options={[["", "Everyone"], ...people(d)]}
+                value={who}
+                onChange={(e) => W(e.target.value)}
+              />
+              <Select
+                label="Category"
+                options={[
+                  ["", "All categories"],
+                  ...categories.map((c) => [c, c]),
+                ]}
+                value={category}
+                onChange={(e) => C(e.target.value)}
+              />
+              <Select
+                label="View by"
+                options={[
+                  ["date", "Day"],
+                  ["month", "Month"],
+                ]}
+                value={mode}
+                onChange={(e) => {
+                  M(e.target.value);
+                  D("");
+                }}
+              />
+              <Field
+                label="Period"
+                type={mode}
+                value={when}
+                onChange={(e) => D(e.target.value)}
+              />
+            </div>
+            <button
+              className="link"
+              onClick={() => {
+                filterBy("all");
+                W("");
+                C("");
                 D("");
+                M("date");
+                Q("");
               }}
-            />
-            <Field
-              label="Period"
-              type={mode}
-              value={when}
-              onChange={(e) => D(e.target.value)}
-            />
-          </div>
+            >
+              Clear all
+            </button>
+          </details>
           <p>
-            {bills.length} bills ·{" "}
+            {bills.length} {bills.length === 1 ? "expense" : "expenses"} ·
+            Approved total{" "}
             {money(
               bills
                 .filter((x) => x.status === "active")

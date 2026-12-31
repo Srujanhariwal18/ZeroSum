@@ -50,9 +50,9 @@ export function Login({
       </h2>
       <p>
         {join
-          ? "Use the code from your group admin. Once approved, this browser will remember you."
+          ? "Enter your name and group code. After approval, this browser remembers you."
           : unlock
-            ? "Enter your PIN if you set one. Otherwise, leave it blank."
+            ? "No PIN? Just tap Unlock."
             : setup
               ? "Use the setup key from your server to create the first owner."
               : "Enter your saved name and the private reset code from your admin."}
@@ -111,14 +111,17 @@ export function Login({
           </>
         )}
         {!join && (
-          <Field
-            label={unlock ? "PIN" : "Optional PIN (6–12 digits)"}
-            type="password"
-            name="pin"
-            inputMode="numeric"
-            pattern="[0-9]{6,12}"
-            autoComplete="off"
-          />
+          <details className="extra" open={unlock}>
+            <summary hidden={unlock}>Add a PIN (optional)</summary>
+            <Field
+              label={unlock ? "PIN" : "Optional PIN (6–12 digits)"}
+              type="password"
+              name="pin"
+              inputMode="numeric"
+              pattern="[0-9]{6,12}"
+              autoComplete="off"
+            />
+          </details>
         )}
       </Form>
       <div className="row">

@@ -903,3 +903,123 @@ button[aria-pressed="true"] {
     font-size: clamp(23px, 6.8vw, 34px);
   }
 }
+.dashboard .stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.extra {
+  margin: 12px 0;
+}
+.extra summary:not([hidden]),
+.Friends summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+}
+.extra summary:not([hidden])::before,
+.Friends details:not(.extra):not(.audit) > summary::before {
+  content: "+";
+  display: inline-grid;
+  place-items: center;
+  background: #e9f4eb;
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+}
+.extra[open] summary:not([hidden])::before,
+.Friends details[open]:not(.extra):not(.audit) > summary::before {
+  content: "−";
+}
+.extra[open] summary {
+  margin-bottom: 10px;
+}
+.editor,
+#payment {
+  width: 100%;
+  max-width: 650px;
+  margin: auto;
+}
+.editor form,
+.Settle form {
+  gap: 14px;
+}
+.total input,
+.reportTotal {
+  color: var(--teal);
+  font-size: 30px;
+  font-weight: 700;
+  height: auto;
+  letter-spacing: -0.04em;
+}
+.editor fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.editor legend {
+  font-weight: 650;
+  margin-bottom: 7px;
+}
+.check strong {
+  font-variant-numeric: tabular-nums;
+}
+.pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.editor .extra,
+.Settle .extra {
+  margin: 0;
+}
+.editor button[aria-pressed] {
+  margin: 0 5px 0 0;
+}
+.Friends .person {
+  border: 0;
+  padding: 0;
+}
+.Friends section:first-child form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.Friends section:first-child form label {
+  flex: 1;
+  min-width: 145px;
+}
+.Friends .buttons {
+  margin-top: 12px;
+}
+.Settle .row {
+  padding: 9px 0;
+}
+.Settle article button {
+  margin: 6px 6px 0 0;
+}
+.Reports progress {
+  width: 100%;
+  height: 12px;
+}
+.Reports article {
+  padding-bottom: 8px;
+}
+@media (max-width: 560px) {
+  .editor,
+  .Settle section {
+    padding: 16px;
+  }
+  .editor .pair select {
+    padding: 9px;
+  }
+  .editor .check {
+    margin: 3px 4px 3px 0;
+  }
+  .editor button[aria-pressed] {
+    padding: 9px 12px;
+  }
+  .editor .total input {
+    font-size: 24px;
+  }
+}

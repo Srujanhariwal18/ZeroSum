@@ -1,11 +1,4 @@
-import {
-  ArrowUpRight,
-  ArrowRight,
-  Wallet,
-  Users,
-  CalendarDays,
-  Scale,
-} from "lucide-react";
+import { ArrowUpRight, ArrowRight, Wallet, Scale } from "lucide-react";
 import { money, type Bill } from "./api";
 import { type Props } from "./controls";
 import { Entry } from "./Activity";
@@ -34,12 +27,6 @@ export function Dashboard({
   const stats = [
     [Wallet, "Group spending", money(d.total)],
     [Scale, "Outstanding", money(d.outstanding)],
-    [CalendarDays, "Expenses", d.visits],
-    [
-      Users,
-      "Active friends",
-      d.members.filter((x) => x.status === "active").length,
-    ],
   ] as const;
   const active = d.expenses.filter((x) => x.status === "active");
   const palette = [
@@ -71,22 +58,43 @@ export function Dashboard({
                   : "Your balance"}
             </span>
             <h2>{money(Math.abs(me.net))}</h2>
-            <button onClick={() => go("Settle")}>
-              Settle up <ArrowUpRight size={17} />
+            <button
+              onClick={() =>
+                go(
+                  d.members.length === 1 && me.role === "admin"
+                    ? "Friends"
+                    : "Settle",
+                )
+              }
+            >
+              {d.members.length === 1 && me.role === "admin"
+                ? "Add a friend"
+                : me.net
+                  ? "Settle up"
+                  : "View payments"}{" "}
+              <ArrowUpRight size={17} />
             </button>
           </div>
           <img alt="" src="/wallet.svg" />
           <div className="personal">
             <div>
-              <small>My contribution</small>
+              <small>You paid</small>
               <b>{money(me.paid)}</b>
             </div>
             <div>
-              <small>My share</small>
+              <small>Your share</small>
               <b>{money(me.share)}</b>
             </div>
           </div>
         </div>
+        {d.settlements.some(
+          (x) => x.status === "pending" && x.to_member_id === d.me,
+        ) && (
+          <aside className="requests">
+            Did you receive a payment?
+            <button onClick={() => go("Settle")}>Review</button>
+          </aside>
+        )}
         <section className="stats">
           {stats.map(([Icon, title, value]) => (
             <div key={title}>
@@ -117,7 +125,7 @@ export function Dashboard({
           {active.length === 0 && (
             <div className="empty">
               <Wallet />
-              Your approved expenses will appear here.
+              Tap Add expense to record your first bill.
             </div>
           )}
           {active.slice(0, 5).map((b) => (
@@ -159,47 +167,50 @@ export function Dashboard({
             </div>
           ))}
           {d.members.length === 1 && me.role === "admin" && (
-            <button className="wide" onClick={() => go("Friends")}>
-              Invite friends
-            </button>
+            <p>
+              Add friends to start splitting expenses. You can also track your
+              own spending here.
+            </p>
           )}
         </section>
-        <section>
-          <div className="row">
-            <h2>Spending mix</h2>
-            <button className="link" onClick={() => go("Reports")}>
-              Reports <ArrowRight size={15} />
-            </button>
-          </div>
-          <div
-            className="ring"
-            style={{
-              background: slices.length
-                ? "conic-gradient(" + slices.join(",") + ")"
-                : "#e7eee9",
-            }}
-          >
-            <div>
-              <small>All time</small>
-              <strong>{money(d.total)}</strong>
+        {d.total > 0 && (
+          <section>
+            <div className="row">
+              <h2>Spending mix</h2>
+              <button className="link" onClick={() => go("Reports")}>
+                Reports <ArrowRight size={15} />
+              </button>
             </div>
-          </div>
-          {categories.length ? (
-            categories.map(([k, v], i) => (
-              <div key={k} className="row">
-                <span>
-                  <i style={{ background: palette[i % palette.length] }} />
-                  {k}
-                </span>
-                <b>{money(v)}</b>
+            <div
+              className="ring"
+              style={{
+                background: slices.length
+                  ? "conic-gradient(" + slices.join(",") + ")"
+                  : "#e7eee9",
+              }}
+            >
+              <div>
+                <small>All time</small>
+                <strong>{money(d.total)}</strong>
               </div>
-            ))
-          ) : (
-            <small className="center">
-              Add a bill to see spending by category.
-            </small>
-          )}
-        </section>
+            </div>
+            {categories.length ? (
+              categories.map(([k, v], i) => (
+                <div key={k} className="row">
+                  <span>
+                    <i style={{ background: palette[i % palette.length] }} />
+                    {k}
+                  </span>
+                  <b>{money(v)}</b>
+                </div>
+              ))
+            ) : (
+              <small className="center">
+                Add a bill to see spending by category.
+              </small>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

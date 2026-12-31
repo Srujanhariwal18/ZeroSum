@@ -2,6 +2,12 @@
 
 One group, one private spreadsheet, one API writer. The independent React client talks to FastAPI over JSON. All financial decisions are made by the API. Track rent, utilities, travel, groceries, dining, shopping and other shared costs across 20 categories. The phone and desktop layouts share a single set of controls. Friends enter a name and the shared code. The admin approves each browser before it can access any financial data.
 
+## Open an existing Sheets installation on Windows
+
+Double-click **Open-ZeroSum.cmd**. Keep its window minimized and use your original browser profile at http://localhost:8001. Close the window to stop the app. If you see a join screen, check the browser profile before requesting a new account.
+
+This shortcut uses the existing Python environment and original per-sheet keys under `%LOCALAPPDATA%\ZeroSum`. It expects `connection.json` in that folder with two strings, `workbook` for the spreadsheet ID and `credential` for the absolute path to your Google service account JSON file. Keep these files outside the repository. Use the setup below for a new installation.
+
 ## Quick start on Windows
 
 Use PowerShell with Git and the Windows Python launcher for Python 3.12 or newer. The built frontend is included. Node.js is only needed to rebuild it.
