@@ -502,28 +502,7 @@ class Expense(Money):
     paid_by_member_id: UUID
     expense_date: date
     participants: list[UUID]
-    category: Literal[
-        "Other",
-        "Groceries",
-        "Rent",
-        "Utilities",
-        "Travel",
-        "Transport",
-        "Shopping",
-        "Dining",
-        "Entertainment",
-        "Health",
-        "Education",
-        "Subscriptions",
-        "Gifts",
-        "Household",
-        "Tea",
-        "Coffee",
-        "Snacks",
-        "Breakfast",
-        "Lunch",
-        "Dinner",
-    ] = "Other"
+    category: Literal["Food", "Petrol", "Tea", "Others"] = "Others"
     custom_shares: dict[UUID, StrictInt] | None = None
 
 

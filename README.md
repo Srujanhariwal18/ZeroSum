@@ -1,6 +1,6 @@
 # ZeroSum · Shared expenses
 
-One group, one private spreadsheet, one API writer. The independent React client talks to FastAPI over JSON. All financial decisions are made by the API. Track rent, utilities, travel, groceries, dining, shopping and other shared costs across 20 categories. The phone and desktop layouts share a single set of controls. Friends enter a name and the shared code. The admin approves each browser before it can access any financial data.
+One group, one private spreadsheet, one API writer. The independent React client talks to FastAPI over JSON. All financial decisions are made by the API. Choose Food, Petrol, Tea or Others. Type an expense name for Others. The other three use the category as the default description. The phone and desktop layouts share a single set of controls. Friends enter a name and the shared code. The admin approves each browser before it can access any financial data.
 
 ## Open an existing Sheets installation on Windows
 

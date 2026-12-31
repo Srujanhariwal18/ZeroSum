@@ -1,3 +1,4 @@
+import { icons } from "./Activity";
 import { useState } from "react";
 import {
   money,
@@ -18,6 +19,8 @@ export function ExpenseForm({
   b?: Bill;
   save: Save;
 }) {
+  const [category, choose] = useState(b?.category || "Food");
+  const other = category === "Others";
   const active = people(d, true);
   const [payer, setP] = useState(b?.paid_by_member_id || d.me);
   const [ids, set] = useState(
@@ -56,6 +59,8 @@ export function ExpenseForm({
             b ? "PUT" : "POST",
             {
               ...fields,
+              category,
+              description: fields.description.trim() || (other ? "" : category),
               version: b?.updated_at,
               amount_paise: paise(amount),
               custom_shares: exact ? custom : undefined,
@@ -65,34 +70,50 @@ export function ExpenseForm({
           )
         }
       >
+        <fieldset>
+          <legend>Category</legend>
+          <div className="choices">
+            {categories.map((c) => {
+              const Icon = icons[c];
+              return (
+                <button
+                  type="button"
+                  key={c}
+                  aria-pressed={category === c}
+                  onClick={() => choose(c)}
+                >
+                  <Icon size={20} />
+                  {c}
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
         <Field
-          label="Description"
-          placeholder="Groceries, rent, a trip…"
+          label={other ? "Expense name" : "Description (optional)"}
+          placeholder={other ? "e.g. Rent, taxi, books" : category}
           name="description"
           maxLength={120}
-          defaultValue={b?.description}
-          required
+          defaultValue={
+            b && b.category !== "Others" && b.description === b.category
+              ? ""
+              : b?.description
+          }
+          required={other}
+          pattern={other ? String.raw`.*\S.*` : undefined}
         />
         <div className="total">
           <Amount value={amount} change={setA} />
         </div>
-        <div className="grid pair">
-          <Select
-            label="Category"
-            name="category"
-            options={categories.map((c) => [c, c])}
-            defaultValue={b?.category}
-          />
-          <Select
-            label="Paid by"
-            options={active}
-            value={payer}
-            onChange={(e) => {
-              setP(e.target.value);
-              set([...new Set([...ids, e.target.value])]);
-            }}
-          />
-        </div>
+        <Select
+          label="Paid by"
+          options={active}
+          value={payer}
+          onChange={(e) => {
+            setP(e.target.value);
+            set([...new Set([...ids, e.target.value])]);
+          }}
+        />
         <fieldset>
           <legend>
             Split with {selected.length}{" "}

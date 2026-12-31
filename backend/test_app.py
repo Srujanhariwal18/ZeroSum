@@ -181,7 +181,7 @@ def test_concurrent_and_retry():
     data = u.call("GET", "analytics/overview")
     assert data["total"] == 80000 and len(data["expenses"]) == 8
     assert data["monthly"] == {"2026-01": 80000}
-    assert data["category"] == {"Other": 80000}
+    assert data["category"] == {"Others": 80000}
 
 
 def test_lost_ack(monkeypatch):
@@ -456,12 +456,12 @@ def test_custom_shares():
     v = User("Member", u.code)
     b = dict(
         bill(u, 2000000, v),
-        category="Rent",
+        category="Others",
         description="Apartment",
         custom_shares={u.id: 1200000, v.id: 800000},
     )
     u.call("POST", "expenses", b, 201)
-    assert u.call("GET", "analytics/overview")["category"] == {"Rent": 2000000}
+    assert u.call("GET", "analytics/overview")["category"] == {"Others": 2000000}
     assert v.call("GET", "balances/" + v.id)["net"] == -800000
     for custom in (
         {u.id: 2000000},
@@ -475,7 +475,7 @@ def test_custom_shares():
 def test_overview_window():
     u = User("Owner")
     for n in range(25):
-        u.call("POST", "expenses", dict(bill(u, n + 1), category="Travel"), 201)
+        u.call("POST", "expenses", dict(bill(u, n + 1), category="Petrol"), 201)
     data = u.call("GET", "analytics/overview")
     assert (
         data["total"] == 325
@@ -686,3 +686,33 @@ def test_old_group_codes_upgrade():
     new = owner.call("POST", "group/invite")["invite"]
     User("First", old, 403)
     assert User("First", new).token
+
+
+def test_four_categories():
+    from finance import category_for
+
+    u = User("Owner")
+    choices = ["Food", "Petrol", "Tea", "Others"]
+    for category in choices:
+        u.call(
+            "POST",
+            "expenses",
+            dict(
+                bill(u, 100),
+                category=category,
+                description="Taxi" if category == "Others" else category,
+            ),
+            201,
+        )
+    u.call("POST", "expenses", dict(bill(u, 100), category="Rent"), 422)
+    u.call(
+        "POST",
+        "expenses",
+        dict(bill(u, 100), category="Others", description="   "),
+        422,
+    )
+    assert u.call("GET", "analytics/overview")["category"] == dict.fromkeys(
+        choices, 100
+    )
+    assert category_for("Groceries") == "Food"
+    assert category_for("Travel") == "Others"

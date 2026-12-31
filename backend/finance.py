@@ -51,12 +51,27 @@ def split(amount, payer, chosen):
     return {id: q + (i < r) for i, id in enumerate(ids)}
 
 
+def category_for(value):
+    """Group legacy labels on read without rewriting historical bills."""
+    if value in {
+        "Food",
+        "Groceries",
+        "Dining",
+        "Snacks",
+        "Breakfast",
+        "Lunch",
+        "Dinner",
+    }:
+        return "Food"
+    return value if value in {"Petrol", "Tea"} else "Others"
+
+
 def history(d, all_records=False):
     parts = defaultdict(dict)
     for p in d["PARTICIPANTS"]:
         parts[p["expense_id"]][p["member_id"]] = p["share_amount_paise"]
     return [
-        dict(e, shares=parts[e["expense_id"]])
+        dict(e, category=category_for(e["category"]), shares=parts[e["expense_id"]])
         for e in reversed(d["EXPENSES"])
         if all_records or e["status"] != "deleted"
     ]
@@ -119,7 +134,12 @@ def overview(d, m):
         day = e["expense_date"]
         for k, label in zip(
             periods,
-            [day, date.fromisoformat(day).strftime("%G-W%V"), day[:7], e["category"]],
+            [
+                day,
+                date.fromisoformat(day).strftime("%G-W%V"),
+                day[:7],
+                category_for(e["category"]),
+            ],
         ):
             periods[k][label] += e["amount_paise"]
     bills = history(d)

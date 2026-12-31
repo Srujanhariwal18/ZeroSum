@@ -33,7 +33,7 @@ def view_rows():
             "EXPENSES!B2:B",
             name("EXPENSES!D2:D"),
             "EXPENSES!C2:C/100",
-            "EXPENSES!K2:K",
+            'IF(REGEXMATCH(EXPENSES!K2:K,"^(Food|Groceries|Dining|Snacks|Breakfast|Lunch|Dinner)$"),"Food",IF(REGEXMATCH(EXPENSES!K2:K,"^(Petrol|Tea)$"),EXPENSES!K2:K,"Others"))',
             "EXPENSES!J2:J",
         ],
         15,

@@ -151,28 +151,7 @@ export async function api(path: string, method = "GET", data?: object) {
   if (out.session) localStorage.token = out.session;
   return out;
 }
-export const categories = [
-  "Other",
-  "Groceries",
-  "Rent",
-  "Utilities",
-  "Travel",
-  "Transport",
-  "Shopping",
-  "Dining",
-  "Entertainment",
-  "Health",
-  "Education",
-  "Subscriptions",
-  "Gifts",
-  "Household",
-  "Tea",
-  "Coffee",
-  "Snacks",
-  "Breakfast",
-  "Lunch",
-  "Dinner",
-];
+export const categories = ["Food","Petrol","Tea","Others"];
 export const today = () =>
   new Date(Date.now() + 19800000).toISOString().slice(0, 10);
 export const money = (n: number) =>

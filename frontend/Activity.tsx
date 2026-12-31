@@ -2,24 +2,9 @@ import { useState } from "react";
 import { api, money, type Bill, type Summary } from "./api";
 import { type Props, people } from "./controls";
 import {
-  ShoppingBasket,
-  House,
-  Lightbulb,
-  Plane,
-  Bus,
-  ShoppingBag,
-  Gamepad2,
-  HeartPulse,
-  BookOpen,
-  Gift,
-  Calendar,
-  Armchair,
-  CupSoda,
+  Fuel,
   Coffee,
-  Cookie,
-  Sunrise,
   Utensils,
-  Moon,
   ReceiptText,
   ChevronDown,
   History,
@@ -100,26 +85,11 @@ export function Audit({ d, id }: { d: Summary; id?: string }) {
     </details>
   );
 }
-const icons: Record<string, typeof Coffee> = {
-  Groceries: ShoppingBasket,
-  Rent: House,
-  Utilities: Lightbulb,
-  Travel: Plane,
-  Transport: Bus,
-  Shopping: ShoppingBag,
-  Dining: Utensils,
-  Entertainment: Gamepad2,
-  Health: HeartPulse,
-  Education: BookOpen,
-  Subscriptions: Calendar,
-  Gifts: Gift,
-  Household: Armchair,
-  Tea: CupSoda,
-  Coffee,
-  Snacks: Cookie,
-  Breakfast: Sunrise,
-  Lunch: Utensils,
-  Dinner: Moon,
+export const icons: Record<string, typeof Coffee> = {
+  Food: Utensils,
+  Petrol: Fuel,
+  Tea: Coffee,
+  Others: ReceiptText,
 };
 export function Entry({
   d,
