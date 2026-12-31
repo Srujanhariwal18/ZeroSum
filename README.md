@@ -8,6 +8,12 @@ Double-click **Open-ZeroSum.cmd**. Keep its window minimized and use your origin
 
 This shortcut uses the existing Python environment and original per-sheet keys under `%LOCALAPPDATA%\ZeroSum`. It expects `connection.json` in that folder with two strings, `workbook` for the spreadsheet ID and `credential` for the absolute path to your Google service account JSON file. Keep these files outside the repository. Use the setup below for a new installation.
 
+## Check your database
+
+Open the **ZeroSum** tab in your private Google Sheet. It shows names, rupees, all-time totals, the latest 15 expenses and the latest 10 payments. Edit records in the app. Only active bills and confirmed payments count towards the totals. The source tabs can stay hidden. Use View → Hidden sheets to inspect them. Hiding tabs does not restrict access, so keep the workbook private.
+
+On this PC, either Windows shortcut opens the saved workbook. To install the live view once for another configured workbook, run `& "$env:LOCALAPPDATA\ZeroSum\venv\Scripts\python.exe" -B backend\overview.py` from the project directory. The installer leaves an existing ZeroSum tab untouched.
+
 ## Quick start on Windows
 
 Use PowerShell with Git and the Windows Python launcher for Python 3.12 or newer. The built frontend is included. Node.js is only needed to rebuild it.
@@ -15,10 +21,10 @@ Use PowerShell with Git and the Windows Python launcher for Python 3.12 or newer
 ```powershell
 git clone https://github.com/Srujanhariwal18/ZeroSum.git
 Set-Location ZeroSum
-.\Start.cmd
+.\Start.cmd local
 ```
 
-If you already have the repo, run `git pull --ff-only` in it and then `.\Start.cmd`. The launcher installs Python packages from PyPI on first use. Open [localhost:8000](http://localhost:8000). Keep the terminal open. Ctrl+C stops the server. If necessary set `$env:ZEROSUM_PORT = '8100'` before starting and open the printed address. Reuse the same origin to retain browser access.
+If you already have the repo, run `git pull --ff-only` in it and then `.\Start.cmd local` for the separate offline ledger. The launcher installs Python packages from PyPI on first use. Open [localhost:8000](http://localhost:8000). Keep the terminal open. Ctrl+C stops the server. If necessary set `$env:ZEROSUM_PORT = '8100'` before starting and open the printed address. Reuse the same origin to retain browser access.
 
 **No external API credentials are needed in local mode.** The launcher stores a private ledger and generated keys in `%LOCALAPPDATA%\ZeroSum\local`. It keeps the virtual environment in `%LOCALAPPDATA%\ZeroSum\venv`. To use another private directory outside the repository, set ZEROSUM_HOME before the first launch. Old installations with a repository-local .local directory are imported once when the new folder has no configuration. The originals remain in place. Keep them private. The launcher never uploads your local ledger to Sheets.
 

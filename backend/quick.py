@@ -1,19 +1,17 @@
 """Personal launcher for an already connected ZeroSum spreadsheet."""
 
-import hashlib
 import json
 import os
 import socket
 import threading
 import time
 import webbrowser
-from pathlib import Path
 from urllib.request import urlopen
 
 import uvicorn
 from fastapi.staticfiles import StaticFiles
 
-from local import ROOT, configure_keys, data_home
+from local import ROOT, configure_sheets, data_home
 
 PORT = 8001
 SITE = f"http://localhost:{PORT}"
@@ -31,17 +29,8 @@ def start():
     if running():
         webbrowser.open(SITE)
         return
-    home = data_home()
-    config = json.loads((home / "connection.json").read_text(encoding="utf-8-sig"))
-    sheet = config["workbook"]
-    directory = home / "sheets" / hashlib.sha256(sheet.encode()).hexdigest()[:20]
-    configure_keys(directory, True)
-    os.environ.pop("LOCAL_FILE", None)
+    directory, _ = configure_sheets(data_home(), saved=True)
     os.environ.update(
-        SHEET_ID=sheet,
-        GOOGLE_SERVICE_ACCOUNT_JSON=Path(config["credential"]).read_text(
-            encoding="utf-8-sig"
-        ),
         FRONTEND_ORIGIN=SITE,
         BACKUP_DIR=str(directory / "backups"),
     )

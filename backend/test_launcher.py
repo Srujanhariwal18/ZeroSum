@@ -74,3 +74,60 @@ def test_sheets_mode_uses_separate_config(home, monkeypatch):
         monkeypatch.setenv(key, "x" * 36)
     other, new = local.configure_sheets(home)
     assert folder != other and not new and not (other / "config.json").exists()
+
+
+def test_saved_connection_shared_by_launchers(home, monkeypatch):
+    home.mkdir(parents=True)
+    key = home / "key.json"
+    key.write_text("test value")
+    (home / "connection.json").write_text(
+        json.dumps({"workbook": "demo", "credential": str(key)}), encoding="utf-8-sig"
+    )
+    with pytest.raises(SystemExit, match="Existing ledger"):
+        local.configure_sheets(home)
+    directory = local.sheet_directory(home, "demo")
+    directory.mkdir(parents=True)
+    local.configure_keys(directory, False)
+    monkeypatch.setenv("SHEET_ID", "unrelated")
+    monkeypatch.setenv("LOCAL_FILE", "other")
+    assert local.configure_sheets(home, saved=True) == (directory, False)
+    assert os.getenv("SHEET_ID") == "demo"
+    assert os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON") == "test value"
+    assert "LOCAL_FILE" not in os.environ
+    for k in ("SHEET_ID", "GOOGLE_SERVICE_ACCOUNT_JSON"):
+        monkeypatch.delenv(k)
+    assert local.configure_sheets(home) == (directory, False)
+    key.unlink()
+    with pytest.raises(SystemExit, match="Google key"):
+        local.configure_sheets(home, saved=True)
+
+
+def test_overview_is_additive_and_repeatable():
+    from overview import install
+    from storage import FIELDS
+
+    service = Mock()
+    tabs = [
+        {"properties": {"title": title, "sheetId": i}} for i, title in enumerate(FIELDS)
+    ]
+    service.call.return_value = {"sheets": tabs}
+    gid = install(service)
+    requests = service.call.call_args.args[1]["requests"]
+    assert requests[0]["addSheet"]["properties"]["title"] == "ZeroSum"
+    assert requests[1]["updateCells"]["start"]["sheetId"] == gid
+    tabs.append({"properties": {"title": "ZeroSum", "sheetId": gid}})
+    service.reset_mock()
+    assert install(service) == gid
+    assert service.call.call_count == 1
+
+
+def test_changed_blocks():
+    from storage import changed_blocks
+
+    assert list(changed_blocks([1, 2, 3, 4], [0, 2, 0, 4, 5, 6])) == [
+        (0, 1),
+        (2, 3),
+        (4, 6),
+    ]
+    assert list(changed_blocks([1, 2], [1])) == []
+    assert list(changed_blocks([], [])) == []

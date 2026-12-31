@@ -70,7 +70,32 @@ def configure_local(home):
     return directory, not ledger.exists()
 
 
-def configure_sheets(home):
+def saved_connection(home):
+    """Load only the chosen workbook and key file. Never mix two connections."""
+    try:
+        config = json.loads((home / "connection.json").read_text(encoding="utf-8-sig"))
+        sheet = config["workbook"].strip()
+        credential = Path(config["credential"]).read_text(encoding="utf-8-sig")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", sheet) or not credential.strip():
+            raise ValueError
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        raise SystemExit(
+            "Check connection.json and the Google key file it points to."
+        ) from None
+    os.environ.update(SHEET_ID=sheet, GOOGLE_SERVICE_ACCOUNT_JSON=credential)
+    os.environ.pop("LOCAL_FILE", None)
+    return sheet_directory(home, sheet)
+
+
+def sheet_directory(home, sheet):
+    return home / "sheets" / hashlib.sha256(sheet.encode()).hexdigest()[:20]
+
+
+def configure_sheets(home, *, saved=False):
+    if saved or not (os.getenv("SHEET_ID") or os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")):
+        directory = saved_connection(home)
+        configure_keys(directory, True)
+        return directory, False
     sheet = os.getenv("SHEET_ID", "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", sheet) or not os.getenv(
         "GOOGLE_SERVICE_ACCOUNT_JSON"
@@ -78,7 +103,7 @@ def configure_sheets(home):
         raise SystemExit("Sheets mode needs SHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON.")
     os.environ["SHEET_ID"] = sheet
     os.environ.pop("LOCAL_FILE", None)
-    directory = home / "sheets" / hashlib.sha256(sheet.encode()).hexdigest()[:20]
+    directory = sheet_directory(home, sheet)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         data = Sheets().load()

@@ -60,6 +60,20 @@ def cell(x):
     return {"userEnteredValue": {"numberValue" if type(x) == int else "stringValue": x}}
 
 
+def changed_blocks(before, after):
+    """Yield contiguous changed rows as zero-based, half-open intervals."""
+    start = None
+    for i, row in enumerate(after):
+        if i >= len(before) or before[i] != row:
+            if start is None:
+                start = i
+        elif start is not None:
+            yield start, i
+            start = None
+    if start is not None:
+        yield start, len(after)
+
+
 class Sheets:
     def __init__(self):
         cred = Credentials.from_service_account_info(
@@ -194,13 +208,13 @@ class Sheets:
         # Updating a missing named range invalidates the batch. Each writer replaces
         # the observed marker with a new ID in the same request as the data.
         marker = uuid4().hex if self.guard else "ZeroSumFirstRevision"
-        region = dict(
-            sheetId=self.ids["SETTINGS"],
-            startRowIndex=0,
-            endRowIndex=1,
-            startColumnIndex=0,
-            endColumnIndex=1,
-        )
+        region = {
+            "sheetId": self.ids["SETTINGS"],
+            "startRowIndex": 0,
+            "endRowIndex": 1,
+            "startColumnIndex": 0,
+            "endColumnIndex": 1,
+        }
         ops = []
         if self.guard:
             ops.append(
@@ -223,8 +237,10 @@ class Sheets:
                 }
             }
         )
+        checks = []
         for k, cols in FIELDS.items():
-            needed = len(new[k]) + 1
+            before, after = old[k], new[k]
+            needed = len(after) + 1
             if needed > self.capacity[k]:
                 ops.append(
                     {
@@ -235,54 +251,28 @@ class Sheets:
                         }
                     }
                 )
-            start = None
-            rows = []
-            for i, row in enumerate(new[k]):
-                if i < len(old[k]) and old[k][i] == row:
-                    continue
-                if start is None or i != start + len(rows):
-                    if rows:
-                        ops.append(self.update(k, start + 1, rows))
-                    rows = []
-                    start = i
-                rows.append([row[c] for c in cols])
-            if rows:
-                ops.append(self.update(k, start + 1, rows))
-            if len(old[k]) > len(new[k]):
+            for start, end in changed_blocks(before, after):
+                rows = after[start:end]
+                ops.append(
+                    self.update(k, start + 1, [[row[c] for c in cols] for row in rows])
+                )
+                checks.append((k, start + 1, end + 1, rows))
+            if len(before) > len(after):
+                end = len(before) + 1
                 ops.append(
                     {
                         "repeatCell": {
                             "range": {
                                 "sheetId": self.ids[k],
                                 "startRowIndex": needed,
-                                "endRowIndex": len(old[k]) + 1,
+                                "endRowIndex": end,
                             },
                             "cell": {},
                             "fields": "userEnteredValue",
                         }
                     }
                 )
-        # Read back only changed row intervals, including any cleared tail.
-        titles = {v: k for k, v in self.ids.items()}
-        checks = []
-        for op in ops:
-            if "updateCells" in op:
-                patch = op["updateCells"]
-                start = patch["start"]
-                k = titles[start["sheetId"]]
-                i = start["rowIndex"]
-                j = i + len(patch["rows"])
-                checks.append((k, i, j, new[k][i - 1 : j - 1]))
-            if "repeatCell" in op:
-                area = op["repeatCell"]["range"]
-                checks.append(
-                    (
-                        titles[area["sheetId"]],
-                        area["startRowIndex"],
-                        area["endRowIndex"],
-                        [],
-                    )
-                )
+                checks.append((k, needed, end, []))
         self.ids = {}
         try:
             self.call(":batchUpdate", {"requests": ops})

@@ -2,6 +2,10 @@
 setlocal
 cd /d "%~dp0"
 if not defined ZEROSUM_HOME set "ZEROSUM_HOME=%LOCALAPPDATA%\ZeroSum"
+if "%~1"=="" if exist "%ZEROSUM_HOME%\connection.json" (
+  call "%~dp0Open-ZeroSum.cmd"
+  exit /b
+)
 set "VENV_PATH=%ZEROSUM_HOME%\venv"
 set "PYTHON=%VENV_PATH%\Scripts\python.exe"
 if exist "%PYTHON%" goto install
